@@ -50,6 +50,29 @@ typedef struct {
     GUID DeviceIdentifier;
     DWORD WHQLLevel;
 } Y2K_D3DADAPTER_IDENTIFIER8;
+typedef struct {
+    UINT Width;
+    UINT Height;
+    UINT RefreshRate;
+    UINT Format;
+} Y2K_D3DDISPLAYMODE;
+
+typedef struct {
+    UINT BackBufferWidth;
+    UINT BackBufferHeight;
+    UINT BackBufferFormat;
+    UINT BackBufferCount;
+    UINT MultiSampleType;
+    DWORD MultiSampleQuality;
+    UINT SwapEffect;
+    HWND hDeviceWindow;
+    BOOL Windowed;
+    BOOL EnableAutoDepthStencil;
+    UINT AutoDepthStencilFormat;
+    DWORD Flags;
+    UINT FullScreen_RefreshRateInHz;
+    UINT PresentationInterval;
+} Y2K_D3DPRESENT_PARAMETERS;
 #pragma pack(pop)
 
 typedef Y2K_D3DADAPTER_IDENTIFIER8 Y2K_DDDEVICEIDENTIFIER2;

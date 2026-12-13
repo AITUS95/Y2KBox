@@ -8,7 +8,8 @@
  * acceleration automatically without per-game hacks.
  */
 
-#include "y2kbox_gpu_patch.h"
+#include "y2kbox_d3d9_trace.h"
+#include <stdio.h>
 
 /* IID_IDirectDraw7 = {15e65ec0-3b9c-11d2-b92f-00609797ea5b} */
 static const GUID Y2K_IID_IDirectDraw7 = {
@@ -88,6 +89,15 @@ static HRESULT WINAPI hook_D3D9_GetAdapterIdentifier(
                                      ident->Driver, ident->Description)) {
             y2kbox_apply_profile_d3d9(ident, prof);
         }
+        if (y2kbox_d3d9_trace_enabled()) {
+            char buf[256];
+            snprintf(buf, sizeof(buf),
+                     "GetAdapterIdentifier(ad=%u flg=0x%lX) -> %04lX:%04lX %s (%s)",
+                     adapter, (unsigned long)flags,
+                     (unsigned long)ident->VendorId, (unsigned long)ident->DeviceId,
+                     ident->Description, ident->Driver);
+            y2kbox_d3d9_trace_write(buf);
+        }
     }
     return hr;
 }
@@ -95,10 +105,16 @@ static HRESULT WINAPI hook_D3D9_GetAdapterIdentifier(
 static void *WINAPI hook_Direct3DCreate9(UINT sdk_version)
 {
     void *obj = g_orig_Direct3DCreate9 ? g_orig_Direct3DCreate9(sdk_version) : NULL;
+    if (y2kbox_d3d9_trace_enabled()) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "Direct3DCreate9(sdk=%u) -> %p", sdk_version, obj);
+        y2kbox_d3d9_trace_write(buf);
+    }
     if (obj) {
         /* IDirect3D9::GetAdapterIdentifier is vtable slot 5 */
         y2kbox_patch_vtable_slot(obj, 5, (void *)hook_D3D9_GetAdapterIdentifier,
                                  &g_orig_D3D9_GetAdapterIdentifier);
+        y2kbox_d3d9_trace_attach_d3d9(obj);
     }
     return obj;
 }

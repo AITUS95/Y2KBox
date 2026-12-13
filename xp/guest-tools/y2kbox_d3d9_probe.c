@@ -12,32 +12,6 @@
 #define Y2K_D3DSWAPEFFECT_DISCARD                1u
 #define Y2K_D3DCREATE_HARDWARE_VERTEXPROCESSING  0x00000040u
 
-#pragma pack(push, 4)
-typedef struct {
-    UINT Width;
-    UINT Height;
-    UINT RefreshRate;
-    UINT Format;
-} Y2K_D3DDISPLAYMODE;
-
-typedef struct {
-    UINT BackBufferWidth;
-    UINT BackBufferHeight;
-    UINT BackBufferFormat;
-    UINT BackBufferCount;
-    UINT MultiSampleType;
-    DWORD MultiSampleQuality;
-    UINT SwapEffect;
-    HWND hDeviceWindow;
-    BOOL Windowed;
-    BOOL EnableAutoDepthStencil;
-    UINT AutoDepthStencilFormat;
-    DWORD Flags;
-    UINT FullScreen_RefreshRateInHz;
-    UINT PresentationInterval;
-} Y2K_D3DPRESENT_PARAMETERS;
-#pragma pack(pop)
-
 typedef void *(WINAPI *PFN_D3DCreate9)(UINT);
 typedef ULONG (WINAPI *PFN_IUnknown_Release)(void *);
 typedef HRESULT (WINAPI *PFN_D3D9_GetIdent)(
