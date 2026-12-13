@@ -5,6 +5,9 @@
 
 static unsigned rpc_calls, patch_calls;
 static char last_rpc[256];
+static DWORD fake_vp;
+static int fail_vp_query;
+static int fail_device_call;
 
 void y2kbox_patch_vtable_slot(void *obj, size_t slot, void *hook, void **orig)
 {
@@ -41,6 +44,46 @@ static HRESULT WINAPI fake_surface_lock(void *self, void *lr,
     return S_OK;
 }
 
+static HRESULT WINAPI fake_get_state(void *self, UINT state, DWORD *value)
+{
+    (void)self;
+    if (fail_vp_query || state != Y2K_D3DRS_SOFTWAREVERTEXPROCESSING) {
+        return E_FAIL;
+    }
+    *value = fake_vp;
+    SetLastError(999);
+    return S_OK;
+}
+
+static HRESULT WINAPI fake_set_state(void *self, UINT state, DWORD value)
+{
+    (void)self;
+    if (state == Y2K_D3DRS_SOFTWAREVERTEXPROCESSING) {
+        fake_vp = value;
+    }
+    return S_OK;
+}
+
+static HRESULT WINAPI fake_reset(void *self, void *params)
+{
+    (void)self; (void)params;
+    if (fail_device_call) {
+        return E_FAIL;
+    }
+    fake_vp = 0;
+    return S_OK;
+}
+
+static HRESULT WINAPI fake_apply(void *self, DWORD token)
+{
+    (void)self;
+    if (fail_device_call) {
+        return E_FAIL;
+    }
+    fake_vp = token;
+    return S_OK;
+}
+
 static DWORD WINAPI producer(void *arg)
 {
     unsigned i;
@@ -58,6 +101,10 @@ int main(void)
     HANDLE threads[4];
     unsigned long long count = 0, cycles = 0;
     Y2KLockBucket max[2][Y2K_LOCK_TYPES][Y2K_LOCK_FLAGS] = {{{{0}}}};
+    Y2KLockBucket submit[2][Y2K_SUB_TYPES] = {{{0}}};
+    unsigned long long vp[Y2K_VP_SOURCES][Y2K_VP_VALUES] = {{0}};
+    void *device_slots[52] = {0};
+    void **device = device_slots;
     unsigned i;
     DWORD wait;
 
@@ -127,6 +174,57 @@ int main(void)
         !strstr(last_rpc, "partial=1")) {
         return 7;
     }
-    puts("D3D lock breakdown, concurrency, partial coverage and RPC bounds OK");
+    device_slots[51] = (void *)fake_get_state;
+    g_orig_hook_D8SetRenderState = (void *)fake_set_state;
+    g_orig_hook_D8Reset = (void *)fake_reset;
+    g_orig_hook_D8ApplyStateBlock = (void *)fake_apply;
+    SetLastError(123);
+    sample_d3d8_vp(&device, Y2K_VP_INITIAL);
+    if (GetLastError() != 123 ||
+        hook_D8SetRenderState(&device, Y2K_D3DRS_SOFTWAREVERTEXPROCESSING, 1) != S_OK ||
+        hook_D8Reset(&device, NULL) != S_OK ||
+        hook_D8ApplyStateBlock(&device, 1) != S_OK) {
+        return 8;
+    }
+    sample_d3d8_vp(&device, Y2K_VP_PRESENT);
+    fail_vp_query = 1;
+    sample_d3d8_vp(&device, Y2K_VP_PRESENT);
+    fail_device_call = 1;
+    if (hook_D8Reset(&device, NULL) != E_FAIL ||
+        hook_D8ApplyStateBlock(&device, 0) != E_FAIL) {
+        return 9;
+    }
+    if (g_vp_samples[Y2K_VP_INITIAL][Y2K_VP_OFF] != 1 ||
+        g_vp_samples[Y2K_VP_SET][Y2K_VP_ON] != 1 ||
+        g_vp_samples[Y2K_VP_RESET][Y2K_VP_OFF] != 1 ||
+        g_vp_samples[Y2K_VP_APPLY][Y2K_VP_ON] != 1 ||
+        g_vp_samples[Y2K_VP_RESET][Y2K_VP_UNKNOWN] != 1 ||
+        g_vp_samples[Y2K_VP_APPLY][Y2K_VP_UNKNOWN] != 1 ||
+        g_vp_samples[Y2K_VP_PRESENT][Y2K_VP_ON] != 1 ||
+        g_vp_samples[Y2K_VP_PRESENT][Y2K_VP_UNKNOWN] != 1) {
+        return 9;
+    }
+    add_submit(400, 0, Y2K_SUB_DRAW);
+    add_submit(80, 0, Y2K_SUB_TEXTURE);
+    if (g_submit_breakdown[0][Y2K_SUB_DRAW].cycles != 400 ||
+        g_submit_breakdown[0][Y2K_SUB_TEXTURE].cycles != 80 ||
+        g_submit_breakdown[0][Y2K_SUB_STATE].count != 1) {
+        return 10;
+    }
+    submit[0][Y2K_SUB_DRAW].count = ULLONG_MAX;
+    submit[0][Y2K_SUB_DRAW].cycles = ULLONG_MAX;
+    rpc_calls = 0;
+    report_submit_breakdown(submit, 0xfffffffful);
+    if (rpc_calls != 1 || !strstr(last_rpc, "api=8 d=18446744073709551615/")) {
+        return 11;
+    }
+    vp[Y2K_VP_APPLY][Y2K_VP_UNKNOWN] = 1;
+    rpc_calls = 0;
+    report_vp_samples(vp, 0xfffffffful);
+    if (rpc_calls != 1 || !strstr(last_rpc, "src=apply") ||
+        !strstr(last_rpc, "unknown=1 partial=1")) {
+        return 12;
+    }
+    puts("D3D lock, VP sampling, submission breakdown and RPC bounds OK");
     return 0;
 }

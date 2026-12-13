@@ -114,6 +114,16 @@ Optional Direct3D 8/9 frame-time telemetry (off by default, 0% overhead off):
 - The original lock_kc/locks fields use a fixed pointer table. Collisions evict
   entries and released addresses can become stale, so those fields can miss or
   misclassify calls; they need not equal the observed breakdown.
+- y2kbox-telem-vp reports D3D8 SOFTWAREVERTEXPROCESSING samples from
+  GetRenderState after CreateDevice (init), SetRenderState (set), Reset (reset),
+  ApplyStateBlock (apply), or Present (present): off/on/unknown are sample
+  counts. Samples are process-wide, not per-device or per-draw; concurrent
+  calls, recording state blocks, unhooked paths, and failed queries mean
+  partial=1. They do not prove the mode of every draw or actual execution.
+- y2kbox-telem-sub reports per-interval count/total RDTSC cycles by hooked API:
+  d=draw, x=SetTexture, s=SetRenderState, p=Present. These split sub_kc, not
+  SetTransform or lighting calls, which are outside that metric. Calls can
+  overlap; enabled instrumentation itself has overhead.
 - Values are per-frame averages in kilocycles of RDTSC: frame = Present to
   Present, sub = D3D draw/state/Present call time (present is the Present part),
   lock = Lock/LockRect stalls on D3DPOOL_DEFAULT, render-target and dynamic

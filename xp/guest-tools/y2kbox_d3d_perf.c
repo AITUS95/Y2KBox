@@ -26,6 +26,7 @@
 #define Y2K_D3DCREATE_MIXED_VP    0x00000080ul
 #define Y2K_D3DLOCK_NOOVERWRITE   0x00001000ul
 #define Y2K_D3DLOCK_DISCARD       0x00002000ul
+#define Y2K_D3DRS_SOFTWAREVERTEXPROCESSING 153u
 
 typedef enum {
     K_TEX9, K_SURF9, K_VB9, K_IB9, K_TEX8, K_SURF8, K_VB8, K_IB8, K_COUNT
@@ -45,6 +46,11 @@ typedef struct {
 enum { Y2K_LOCK_VB, Y2K_LOCK_IB, Y2K_LOCK_SURFACE, Y2K_LOCK_TYPES };
 enum { Y2K_LOCK_DISCARD, Y2K_LOCK_NOOVERWRITE, Y2K_LOCK_BOTH,
        Y2K_LOCK_OTHER, Y2K_LOCK_FLAGS };
+enum { Y2K_SUB_DRAW, Y2K_SUB_TEXTURE, Y2K_SUB_STATE, Y2K_SUB_PRESENT,
+       Y2K_SUB_TYPES };
+enum { Y2K_VP_INITIAL, Y2K_VP_SET, Y2K_VP_RESET, Y2K_VP_APPLY,
+       Y2K_VP_PRESENT, Y2K_VP_SOURCES };
+enum { Y2K_VP_OFF, Y2K_VP_ON, Y2K_VP_UNKNOWN, Y2K_VP_VALUES };
 
 static volatile LONG g_enabled_state = 0; /* 0 = unchecked, 1 = off, 2 = on */
 
@@ -55,6 +61,8 @@ static unsigned long long g_draws, g_locks;
 static unsigned long long g_last_present_t0;
 /* Counts every observed hook call, independent of the lossy resource table. */
 static Y2KLockBucket g_lock_breakdown[2][Y2K_LOCK_TYPES][Y2K_LOCK_FLAGS];
+static Y2KLockBucket g_submit_breakdown[2][Y2K_SUB_TYPES];
+static unsigned long long g_vp_samples[Y2K_VP_SOURCES][Y2K_VP_VALUES];
 
 static volatile LONG g_flusher_started = 0;
 static const char *g_api = "d3d9";
@@ -90,12 +98,29 @@ static void stat_unlock(void)
     InterlockedExchange(&g_stat_lock, 0);
 }
 
-static void add_submit(unsigned long long cycles, unsigned draw)
+static void add_submit(unsigned long long cycles, unsigned api, unsigned type)
 {
     stat_lock();
     g_submit_sum += cycles;
-    g_draws += draw;
+    g_draws += type == Y2K_SUB_DRAW;
+    g_submit_breakdown[api][type].count++;
+    g_submit_breakdown[api][type].cycles += cycles;
     stat_unlock();
+}
+
+static void sample_d3d8_vp(void *device, unsigned source)
+{
+    typedef HRESULT (WINAPI *GetRenderState)(void *, UINT, DWORD *);
+    GetRenderState get = (GetRenderState)(*(void ***)device)[51];
+    DWORD value = 0, error = GetLastError();
+    HRESULT hr = get ? get(device, Y2K_D3DRS_SOFTWAREVERTEXPROCESSING, &value) : E_FAIL;
+    unsigned result = FAILED(hr) ? Y2K_VP_UNKNOWN :
+                      value ? Y2K_VP_ON : Y2K_VP_OFF;
+
+    stat_lock();
+    g_vp_samples[source][result]++;
+    stat_unlock();
+    SetLastError(error);
 }
 
 static void add_lock(unsigned long long cycles, int tracked,
@@ -292,6 +317,57 @@ static void report_lock_breakdown(
     }
 }
 
+static void report_submit_breakdown(const Y2KLockBucket b[2][Y2K_SUB_TYPES],
+                                    DWORD now)
+{
+    unsigned api;
+    for (api = 0; api < 2; api++) {
+        char cmd[256], reply[64];
+        int n;
+
+        if (!b[api][0].count && !b[api][1].count &&
+            !b[api][2].count && !b[api][3].count) {
+            continue;
+        }
+        n = snprintf(cmd, sizeof(cmd),
+                     "log y2kbox-telem-sub pid=%lu t=%lu api=%u "
+                     "d=%llu/%llu x=%llu/%llu s=%llu/%llu p=%llu/%llu",
+                     (unsigned long)GetCurrentProcessId(), (unsigned long)now,
+                     api + 8,
+                     b[api][0].count, b[api][0].cycles,
+                     b[api][1].count, b[api][1].cycles,
+                     b[api][2].count, b[api][2].cycles,
+                     b[api][3].count, b[api][3].cycles);
+        if (n <= 0 || (size_t)n >= sizeof(cmd) ||
+            !y2kbox_vmport_rpci(cmd, reply, sizeof(reply)) || reply[0] != '1') {
+            OutputDebugStringA("y2kbox-telem-sub: RPCI log request failed\n");
+        }
+    }
+}
+
+static void report_vp_samples(
+    const unsigned long long samples[Y2K_VP_SOURCES][Y2K_VP_VALUES], DWORD now)
+{
+    static const char *const source[] = { "init", "set", "reset", "apply", "present" };
+    unsigned i;
+    for (i = 0; i < Y2K_VP_SOURCES; i++) {
+        char cmd[256], reply[64];
+        int n;
+        if (!samples[i][0] && !samples[i][1] && !samples[i][2]) {
+            continue;
+        }
+        n = snprintf(cmd, sizeof(cmd),
+                     "log y2kbox-telem-vp pid=%lu t=%lu api=8 src=%s "
+                     "off=%llu on=%llu unknown=%llu partial=1",
+                     (unsigned long)GetCurrentProcessId(), (unsigned long)now,
+                     source[i], samples[i][0], samples[i][1], samples[i][2]);
+        if (n <= 0 || (size_t)n >= sizeof(cmd) ||
+            !y2kbox_vmport_rpci(cmd, reply, sizeof(reply)) || reply[0] != '1') {
+            OutputDebugStringA("y2kbox-telem-vp: RPCI log request failed\n");
+        }
+    }
+}
+
 static DWORD WINAPI telemetry_flusher(LPVOID arg)
 {
     DWORD last_tick = GetTickCount();
@@ -303,6 +379,8 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
         char cmd[256];
         char reply[64];
         Y2KLockBucket lock_breakdown[2][Y2K_LOCK_TYPES][Y2K_LOCK_FLAGS];
+        Y2KLockBucket submit_breakdown[2][Y2K_SUB_TYPES];
+        unsigned long long vp_samples[Y2K_VP_SOURCES][Y2K_VP_VALUES];
         DWORD now, dt_ms;
 
         Sleep(Y2KBOX_TELEM_INTERVAL_MS);
@@ -312,16 +390,22 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
         ssum = g_submit_sum; psum = g_present_sum; lsum = g_lock_sum;
         draws = g_draws; locks = g_locks;
         memcpy(lock_breakdown, g_lock_breakdown, sizeof(lock_breakdown));
+        memcpy(submit_breakdown, g_submit_breakdown, sizeof(submit_breakdown));
+        memcpy(vp_samples, g_vp_samples, sizeof(vp_samples));
         g_frames = g_frame_sum = g_frame_max = 0;
         g_submit_sum = g_present_sum = g_lock_sum = 0;
         g_draws = g_locks = 0;
         memset(g_lock_breakdown, 0, sizeof(g_lock_breakdown));
+        memset(g_submit_breakdown, 0, sizeof(g_submit_breakdown));
+        memset(g_vp_samples, 0, sizeof(g_vp_samples));
         stat_unlock();
 
         now = GetTickCount();
         dt_ms = now - last_tick;
         last_tick = now;
         report_lock_breakdown(lock_breakdown, now);
+        report_submit_breakdown(submit_breakdown, now);
+        report_vp_samples(vp_samples, now);
         if (frames == 0) {
             continue;
         }
@@ -346,7 +430,7 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
     return 0;
 }
 
-static void on_present(unsigned long long t0, unsigned long long dur)
+static void on_present(unsigned long long t0, unsigned long long dur, unsigned api)
 {
     stat_lock();
     if (g_last_present_t0 != 0) {
@@ -360,6 +444,8 @@ static void on_present(unsigned long long t0, unsigned long long dur)
     g_last_present_t0 = t0;
     g_submit_sum += dur;
     g_present_sum += dur;
+    g_submit_breakdown[api][Y2K_SUB_PRESENT].count++;
+    g_submit_breakdown[api][Y2K_SUB_PRESENT].cycles += dur;
     stat_unlock();
 
     /* Started here rather than in DllMain to stay clear of the loader lock. */
@@ -375,7 +461,7 @@ static void on_present(unsigned long long t0, unsigned long long dur)
 
 /* ---- Device hooks ---- */
 
-#define PRESENT_HOOK(fn) \
+#define PRESENT_HOOK(fn, API, SAMPLE) \
     static void *g_orig_##fn; \
     static HRESULT WINAPI fn(void *self, const RECT *src, const RECT *dst, \
                              HWND wnd, const void *dirty) \
@@ -384,18 +470,19 @@ static void on_present(unsigned long long t0, unsigned long long dur)
                                            HWND, const void *); \
         unsigned long long t0 = y2k_rdtsc(); \
         HRESULT hr = ((fn##_pfn)g_orig_##fn)(self, src, dst, wnd, dirty); \
-        on_present(t0, y2k_rdtsc() - t0); \
+        on_present(t0, y2k_rdtsc() - t0, API); \
+        SAMPLE; \
         return hr; \
     }
 
-#define SUBMIT_HOOK(fn, PARAMS, ARGS, DRAW) \
+#define SUBMIT_HOOK(fn, PARAMS, ARGS, API, TYPE) \
     static void *g_orig_##fn; \
     static HRESULT WINAPI fn PARAMS \
     { \
         typedef HRESULT (WINAPI *fn##_pfn) PARAMS; \
         unsigned long long t0 = y2k_rdtsc(); \
         HRESULT hr = ((fn##_pfn)g_orig_##fn) ARGS; \
-        add_submit(y2k_rdtsc() - t0, (DRAW)); \
+        add_submit(y2k_rdtsc() - t0, API, TYPE); \
         return hr; \
     }
 
@@ -411,25 +498,55 @@ static void on_present(unsigned long long t0, unsigned long long dur)
 #define SETRS_PARAMS (void *self, UINT state, DWORD value)
 #define SETRS_ARGS (self, state, value)
 
-PRESENT_HOOK(hook_D9Present)
-SUBMIT_HOOK(hook_D9DrawPrimitive, DP_PARAMS, DP_ARGS, 1)
+PRESENT_HOOK(hook_D9Present, 1, (void)0)
+SUBMIT_HOOK(hook_D9DrawPrimitive, DP_PARAMS, DP_ARGS, 1, Y2K_SUB_DRAW)
 SUBMIT_HOOK(hook_D9DrawIndexedPrimitive,
             (void *self, UINT type, INT base, UINT minv, UINT numv, UINT start, UINT count),
-            (self, type, base, minv, numv, start, count), 1)
-SUBMIT_HOOK(hook_D9DrawPrimitiveUP, DPUP_PARAMS, DPUP_ARGS, 1)
-SUBMIT_HOOK(hook_D9DrawIndexedPrimitiveUP, DIPUP_PARAMS, DIPUP_ARGS, 1)
-SUBMIT_HOOK(hook_D9SetTexture, SETTEX_PARAMS, SETTEX_ARGS, 0)
-SUBMIT_HOOK(hook_D9SetRenderState, SETRS_PARAMS, SETRS_ARGS, 0)
+            (self, type, base, minv, numv, start, count), 1, Y2K_SUB_DRAW)
+SUBMIT_HOOK(hook_D9DrawPrimitiveUP, DPUP_PARAMS, DPUP_ARGS, 1, Y2K_SUB_DRAW)
+SUBMIT_HOOK(hook_D9DrawIndexedPrimitiveUP, DIPUP_PARAMS, DIPUP_ARGS, 1, Y2K_SUB_DRAW)
+SUBMIT_HOOK(hook_D9SetTexture, SETTEX_PARAMS, SETTEX_ARGS, 1, Y2K_SUB_TEXTURE)
+SUBMIT_HOOK(hook_D9SetRenderState, SETRS_PARAMS, SETRS_ARGS, 1, Y2K_SUB_STATE)
 
-PRESENT_HOOK(hook_D8Present)
-SUBMIT_HOOK(hook_D8DrawPrimitive, DP_PARAMS, DP_ARGS, 1)
+PRESENT_HOOK(hook_D8Present, 0, sample_d3d8_vp(self, Y2K_VP_PRESENT))
+SUBMIT_HOOK(hook_D8DrawPrimitive, DP_PARAMS, DP_ARGS, 0, Y2K_SUB_DRAW)
 SUBMIT_HOOK(hook_D8DrawIndexedPrimitive,
             (void *self, UINT type, UINT minv, UINT numv, UINT start, UINT count),
-            (self, type, minv, numv, start, count), 1)
-SUBMIT_HOOK(hook_D8DrawPrimitiveUP, DPUP_PARAMS, DPUP_ARGS, 1)
-SUBMIT_HOOK(hook_D8DrawIndexedPrimitiveUP, DIPUP_PARAMS, DIPUP_ARGS, 1)
-SUBMIT_HOOK(hook_D8SetTexture, SETTEX_PARAMS, SETTEX_ARGS, 0)
-SUBMIT_HOOK(hook_D8SetRenderState, SETRS_PARAMS, SETRS_ARGS, 0)
+            (self, type, minv, numv, start, count), 0, Y2K_SUB_DRAW)
+SUBMIT_HOOK(hook_D8DrawPrimitiveUP, DPUP_PARAMS, DPUP_ARGS, 0, Y2K_SUB_DRAW)
+SUBMIT_HOOK(hook_D8DrawIndexedPrimitiveUP, DIPUP_PARAMS, DIPUP_ARGS, 0, Y2K_SUB_DRAW)
+SUBMIT_HOOK(hook_D8SetTexture, SETTEX_PARAMS, SETTEX_ARGS, 0, Y2K_SUB_TEXTURE)
+
+static void *g_orig_hook_D8SetRenderState;
+static HRESULT WINAPI hook_D8SetRenderState SETRS_PARAMS
+{
+    typedef HRESULT (WINAPI *pfn) SETRS_PARAMS;
+    unsigned long long t0 = y2k_rdtsc();
+    HRESULT hr = ((pfn)g_orig_hook_D8SetRenderState) SETRS_ARGS;
+    add_submit(y2k_rdtsc() - t0, 0, Y2K_SUB_STATE);
+    if (state == Y2K_D3DRS_SOFTWAREVERTEXPROCESSING) {
+        sample_d3d8_vp(self, Y2K_VP_SET);
+    }
+    return hr;
+}
+
+static void *g_orig_hook_D8Reset;
+static HRESULT WINAPI hook_D8Reset(void *self, void *params)
+{
+    typedef HRESULT (WINAPI *pfn)(void *, void *);
+    HRESULT hr = ((pfn)g_orig_hook_D8Reset)(self, params);
+    sample_d3d8_vp(self, Y2K_VP_RESET);
+    return hr;
+}
+
+static void *g_orig_hook_D8ApplyStateBlock;
+static HRESULT WINAPI hook_D8ApplyStateBlock(void *self, DWORD token)
+{
+    typedef HRESULT (WINAPI *pfn)(void *, DWORD);
+    HRESULT hr = ((pfn)g_orig_hook_D8ApplyStateBlock)(self, token);
+    sample_d3d8_vp(self, Y2K_VP_APPLY);
+    return hr;
+}
 
 #define DEV_PATCH(slot, fn) { (slot), (void *)(fn), &g_orig_##fn }
 
@@ -451,12 +568,14 @@ static const Y2KSlotPatch g_dev9_patch[] = {
 
 /* IDirect3DDevice8 vtable slots (verified against MinGW d3d8.h). */
 static const Y2KSlotPatch g_dev8_patch[] = {
+    DEV_PATCH(14, hook_D8Reset),
     DEV_PATCH(15, hook_D8Present),
     DEV_PATCH(20, hook_D8CreateTexture),
     DEV_PATCH(23, hook_D8CreateVB),
     DEV_PATCH(24, hook_D8CreateIB),
     DEV_PATCH(25, hook_D8CreateRT),
     DEV_PATCH(50, hook_D8SetRenderState),
+    DEV_PATCH(54, hook_D8ApplyStateBlock),
     DEV_PATCH(61, hook_D8SetTexture),
     DEV_PATCH(70, hook_D8DrawPrimitive),
     DEV_PATCH(71, hook_D8DrawIndexedPrimitive),
@@ -495,7 +614,7 @@ static void report_device_init(const char *api, DWORD behavior, int patched)
 
 /* ---- CreateDevice hooks ---- */
 
-#define CREATEDEV_HOOK(fn, API, TBL) \
+#define CREATEDEV_HOOK(fn, API, TBL, SAMPLE) \
     static void *g_orig_##fn; \
     static HRESULT WINAPI fn(void *self, UINT adapter, UINT type, HWND wnd, \
                              DWORD behavior, void *pp, void **out) \
@@ -508,13 +627,15 @@ static void report_device_init(const char *api, DWORD behavior, int patched)
             g_api = (API); \
             g_behavior = behavior; \
             int patched = patch_device(*out, TBL, sizeof(TBL) / sizeof(TBL[0])); \
+            SAMPLE; \
             report_device_init(API, behavior, patched); \
         } \
         return hr; \
     }
 
-CREATEDEV_HOOK(hook_D9CreateDevice, "d3d9", g_dev9_patch)
-CREATEDEV_HOOK(hook_D8CreateDevice, "d3d8", g_dev8_patch)
+CREATEDEV_HOOK(hook_D9CreateDevice, "d3d9", g_dev9_patch, (void)0)
+CREATEDEV_HOOK(hook_D8CreateDevice, "d3d8", g_dev8_patch,
+               sample_d3d8_vp(*out, Y2K_VP_INITIAL))
 
 /* ---- Enable gate ---- */
 
