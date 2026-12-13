@@ -807,28 +807,86 @@ static void vmsvga3d_d3d9_surface_desc(
     desc->lockable = lockable;
 }
 
+static bool vmsvga3d_d3d9_texture_speculative_rt(SVGA3dSurfaceFormat format)
+{
+    switch (format) {
+    case SVGA3D_DXT1:
+    case SVGA3D_DXT2:
+    case SVGA3D_DXT3:
+    case SVGA3D_DXT4:
+    case SVGA3D_DXT5:
+    case SVGA3D_ATI1:
+    case SVGA3D_ATI2:
+    case SVGA3D_BUMPU8V8:
+    case SVGA3D_BUMPL6V5U5:
+    case SVGA3D_BUMPX8L8V8U8:
+    case SVGA3D_V8U8:
+    case SVGA3D_Q8W8V8U8:
+    case SVGA3D_CxV8U8:
+    case SVGA3D_X8L8V8U8:
+    case SVGA3D_A2W10V10U10:
+    case SVGA3D_V16U16:
+    case SVGA3D_R8G8B8A8_SNORM:
+    case SVGA3D_LUMINANCE8:
+    case SVGA3D_LUMINANCE4_ALPHA4:
+    case SVGA3D_LUMINANCE16:
+    case SVGA3D_LUMINANCE8_ALPHA8:
+    case SVGA3D_ALPHA8:
+    case SVGA3D_UYVY:
+    case SVGA3D_YUY2:
+    case SVGA3D_NV12:
+    case SVGA3D_YV12:
+        return false;
+    default:
+        return true;
+    }
+}
+
 static void vmsvga3d_d3d9_texture_plan(
     const VMSVGA3DD3D9SurfaceInfo *surface,
     VMSVGA3DD3D9ResourcePlan *plan)
 {
-    uint32_t fallback_usage =
-        (plan->base_usage & ~D3D9_USAGE_RENDERTARGET) | D3D9_USAGE_DYNAMIC;
+    /*
+     * Host 2D/cube/volume textures upload through a D3DPOOL_SYSTEMMEM bounce
+     * resource via UpdateSurface/UpdateTexture.  Native Windows d3d9.dll
+     * rejects UpdateSurface/UpdateTexture onto D3DUSAGE_DYNAMIC destinations,
+     * rejects D3DUSAGE_DYNAMIC | D3DUSAGE_RENDERTARGET, rejects
+     * D3DUSAGE_AUTOGENMIPMAP on SYSTEMMEM bounce textures, and rejects
+     * D3DUSAGE_AUTOGENMIPMAP when Levels > 1.
+     */
+    uint32_t texture_usage =
+        plan->base_usage & ~(D3D9_USAGE_DYNAMIC | D3D9_USAGE_WRITEONLY);
+    uint32_t target_usage =
+        plan->post_usage & ~(D3D9_USAGE_DYNAMIC | D3D9_USAGE_WRITEONLY);
+    bool color_target = plan->use == VMSVGA3D_D3D9_RESOURCE_USE_COLOR_TARGET;
+
+    if (surface->mip_levels > 1) {
+        texture_usage &= ~D3D9_USAGE_AUTOGENMIPMAP;
+        target_usage &= ~D3D9_USAGE_AUTOGENMIPMAP;
+    }
 
     if (plan->normalized_surface_flags & SVGA3D_SURFACE_CUBEMAP) {
+        uint32_t primary_usage =
+            color_target ? (target_usage | D3D9_USAGE_RENDERTARGET)
+                         : target_usage;
+        uint32_t fallback_usage = color_target ? D3D9_USAGE_RENDERTARGET : 0u;
+
         vmsvga3d_d3d9_create_desc(&plan->primary, D3D9_RTYPE_CUBE_TEXTURE,
-                                  surface, surface->mip_levels, plan->post_usage,
+                                  surface, surface->mip_levels, primary_usage,
                                   plan->actual_format, D3D9_POOL_DEFAULT);
         plan->primary.height = plan->primary.width;
         plan->primary.depth = 1;
         plan->primary.shared_handle = true;
         plan->bounce = plan->primary;
-        plan->bounce.usage = fallback_usage;
+        plan->bounce.usage = 0u;
         plan->bounce.pool = D3D9_POOL_SYSTEMMEM;
         plan->bounce.shared_handle = false;
         plan->has_bounce = true;
-        plan->fallback = plan->primary;
-        plan->fallback.usage = fallback_usage;
-        plan->has_fallback = true;
+        if (fallback_usage != primary_usage) {
+            plan->fallback = plan->primary;
+            plan->fallback.usage = fallback_usage;
+            plan->has_fallback = true;
+        }
     } else if (vmsvga3d_d3d9_depth_format(plan->actual_format)) {
         vmsvga3d_d3d9_create_desc(&plan->primary, D3D9_RTYPE_TEXTURE, surface,
                                   1, D3D9_USAGE_DEPTHSTENCIL,
@@ -839,37 +897,41 @@ static void vmsvga3d_d3d9_texture_plan(
         plan->stencil_as_texture = true;
     } else if ((plan->normalized_surface_flags & SVGA3D_SURFACE_VOLUME) != 0 ||
                surface->size.depth > 1) {
+        uint32_t primary_usage = texture_usage & ~D3D9_USAGE_RENDERTARGET;
+        uint32_t fallback_usage = 0u;
+
         vmsvga3d_d3d9_create_desc(&plan->primary, D3D9_RTYPE_VOLUME_TEXTURE,
-                                  surface, surface->mip_levels, plan->base_usage,
+                                  surface, surface->mip_levels, primary_usage,
                                   plan->actual_format, D3D9_POOL_DEFAULT);
         plan->primary.shared_handle = true;
         plan->bounce = plan->primary;
-        plan->bounce.usage = fallback_usage;
+        plan->bounce.usage = 0u;
         plan->bounce.pool = D3D9_POOL_SYSTEMMEM;
         plan->bounce.shared_handle = false;
         plan->has_bounce = true;
-        plan->fallback = plan->primary;
-        plan->fallback.usage = fallback_usage;
-        plan->has_fallback = true;
+        if (fallback_usage != primary_usage) {
+            plan->fallback = plan->primary;
+            plan->fallback.usage = fallback_usage;
+            plan->has_fallback = true;
+        }
     } else {
-        uint32_t primary_usage =
-            plan->base_usage | D3D9_USAGE_RENDERTARGET;
+        uint32_t primary_usage;
+        uint32_t fallback_usage;
 
-        /* Ordinary 2D textures are created render-target capable when the
-         * format supports it so a later target bind need not rematerialize the
-         * resource.  DXT textures cannot use that speculative path; keep only
-         * usage explicitly requested by the guest and avoid a guaranteed
-         * CreateTexture failure before falling back to a usable texture. */
-        switch (surface->format) {
-        case SVGA3D_DXT1:
-        case SVGA3D_DXT2:
-        case SVGA3D_DXT3:
-        case SVGA3D_DXT4:
-        case SVGA3D_DXT5:
-            primary_usage = plan->base_usage;
-            break;
-        default:
-            break;
+        if (color_target) {
+            primary_usage = target_usage | D3D9_USAGE_RENDERTARGET;
+            fallback_usage = D3D9_USAGE_RENDERTARGET;
+        } else {
+            /* Ordinary 2D textures are created render-target capable when the
+             * format supports it so a later target bind need not rematerialize
+             * the resource.  Non-RT formats (DXT, bump/normal, luminance/alpha,
+             * YUV) skip speculative RENDERTARGET to avoid guaranteed failures. */
+            primary_usage = texture_usage;
+            if (vmsvga3d_d3d9_texture_speculative_rt(surface->format) &&
+                (texture_usage & D3D9_USAGE_AUTOGENMIPMAP) == 0) {
+                primary_usage |= D3D9_USAGE_RENDERTARGET;
+            }
+            fallback_usage = 0u;
         }
 
         vmsvga3d_d3d9_create_desc(&plan->primary, D3D9_RTYPE_TEXTURE, surface,
@@ -878,13 +940,15 @@ static void vmsvga3d_d3d9_texture_plan(
         plan->primary.depth = 1;
         plan->primary.shared_handle = true;
         plan->bounce = plan->primary;
-        plan->bounce.usage = fallback_usage;
+        plan->bounce.usage = 0u;
         plan->bounce.pool = D3D9_POOL_SYSTEMMEM;
         plan->bounce.shared_handle = false;
         plan->has_bounce = true;
-        plan->fallback = plan->primary;
-        plan->fallback.usage = fallback_usage;
-        plan->has_fallback = true;
+        if (fallback_usage != primary_usage) {
+            plan->fallback = plan->primary;
+            plan->fallback.usage = fallback_usage;
+            plan->has_fallback = true;
+        }
         if (plan->actual_format != plan->requested_format) {
             plan->emulated = plan->primary;
             plan->emulated.shared_handle = false;
@@ -895,7 +959,8 @@ static void vmsvga3d_d3d9_texture_plan(
 
     if (surface->autogen_filter != SVGA3D_TEX_FILTER_NONE) {
         plan->set_autogen_filter = true;
-        plan->autogen_filter = (uint32_t)surface->autogen_filter;
+        plan->autogen_filter =
+            vmsvga3d_d3d9_sampler_filter(surface->autogen_filter);
     }
 }
 
@@ -1187,6 +1252,9 @@ vmsvga3d_d3d9_render_state(const SVGA3dRenderState *state,
               vertex_value = fog_value;
           } else if (fog.type == SVGA3D_FOGTYPE_PIXEL) {
               table_value = fog_value;
+          } else if (fog.type == SVGA3D_FOGTYPE_INVALID &&
+                     fog.function == SVGA3D_FOGFUNC_INVALID) {
+              /* Zero-initialized fog mode disables both vertex and table fog. */
           } else {
               return VMSVGA3D_D3D9_TRANSLATE_INVALID;
           }
@@ -1418,7 +1486,8 @@ sampler_state:
         break;
     case SVGA3D_TS_GAMMA:
         plan->state = D3D9_SAMP_SRGBTEXTURE;
-        plan->value = state->floatValue == 1.0f ? 0u : 1u;
+        plan->value =
+            (state->value != 0u && state->floatValue != 1.0f) ? 1u : 0u;
         break;
     default:
         memset(plan, 0, sizeof(*plan));
@@ -1635,7 +1704,10 @@ bool vmsvga3d_d3d9_vertex_layout(
             uint32_t new_min;
             uint32_t new_max;
 
-            if (decls[end].array.surfaceId != sid) {
+            if (decls[end].array.surfaceId != sid ||
+                decls[end].array.stride != stride ||
+                (divisor_count != 0 &&
+                 divisors[end].value != divisors[current].value)) {
                 break;
             }
             offset = decls[end].array.offset;
@@ -1704,15 +1776,29 @@ bool vmsvga3d_d3d9_indexed_draw(const SVGA3dVertexDecl *first_decl,
 
     stride = first_decl->array.stride;
 
-    if (first_decl->rangeHint.last != 0) {
-        draw->num_vertices = first_decl->rangeHint.last - first_decl->rangeHint.first;
+    if (first_decl->rangeHint.last > first_decl->rangeHint.first) {
+        draw->num_vertices =
+            first_decl->rangeHint.last - first_decl->rangeHint.first;
     } else {
+        uint32_t total_vertices;
+        int64_t avail;
+
         if (stride == 0) {
             return false;
         }
-        draw->num_vertices = vertex_buffer_bytes / stride -
-                             first_decl->array.offset / stride -
-                             first_decl->rangeHint.first - range->indexBias;
+        total_vertices = vertex_buffer_bytes / stride;
+        if (total_vertices == 0) {
+            return false;
+        }
+        avail = (int64_t)total_vertices -
+                (int64_t)(first_decl->array.offset / stride) -
+                (int64_t)first_decl->rangeHint.first -
+                (int64_t)range->indexBias;
+        if (avail > 0 && avail <= UINT32_MAX) {
+            draw->num_vertices = (uint32_t)avail;
+        } else {
+            draw->num_vertices = total_vertices;
+        }
     }
 
     draw->base_vertex_index = (int32_t)range->indexBias;
@@ -4403,6 +4489,11 @@ static bool vmsvga3d_dxvk_apply_context_textures(
             translated = vmsvga3d_d3d9_texture_state(&state, &plan);
 
             if (translated == VMSVGA3D_D3D9_TRANSLATE_INVALID) {
+                VMVGA_TRACE_LOCAL_CACHED(
+                    trace_3d,
+                    "D3D9-TEXTURE stage=translate sampler=%u name=%u "
+                    "value=0x%08x result=FAIL",
+                    stage, name, state.value);
                 return false;
             }
 
@@ -4501,12 +4592,22 @@ static bool vmsvga3d_dxvk_apply_context_textures(
             case VMSVGA3D_D3D9_TEXTURE_ACTION_STAGE_STATE:
                 if (!vmsvga3d_dxvk_set_texture_stage_state(
                         s->dxvk, plan.stage, plan.state, plan.value)) {
+                    VMVGA_TRACE_LOCAL_CACHED(
+                        trace_3d,
+                        "D3D9-TEXTURE stage=stage-state sampler=%u "
+                        "d3d_state=%u value=0x%08x result=FAIL",
+                        plan.stage, plan.state, plan.value);
                     return false;
                 }
                 break;
             case VMSVGA3D_D3D9_TEXTURE_ACTION_SAMPLER_STATE:
                 if (!vmsvga3d_dxvk_set_sampler_state(
                         s->dxvk, plan.stage, plan.state, plan.value)) {
+                    VMVGA_TRACE_LOCAL_CACHED(
+                        trace_3d,
+                        "D3D9-TEXTURE stage=sampler-state sampler=%u "
+                        "d3d_state=%u value=0x%08x result=FAIL",
+                        plan.stage, plan.state, plan.value);
                     return false;
                 }
                 break;
@@ -4546,6 +4647,11 @@ static bool vmsvga3d_dxvk_apply_context_textures(
                 if (!vmsvga3d_dxvk_set_texture_stage_state(
                         s->dxvk, stage, D3D9_TSS_TEXCOORDINDEX,
                         texcoord_value)) {
+                    VMVGA_TRACE_LOCAL_CACHED(
+                        trace_3d,
+                        "D3D9-TEXTURE stage=texcoord sampler=%u "
+                        "value=0x%08x result=FAIL",
+                        stage, texcoord_value);
                     return false;
                 }
             }
@@ -4622,6 +4728,11 @@ static bool vmsvga3d_dxvk_apply_context_shaders(
 
             if (shid != SVGA3D_INVALID_ID) {
                 VMSVGA3DShader *shader;
+
+                if (shid < SVGA3D_MAX_SHADERIDS &&
+                    context->shader[type_index][shid] == NULL) {
+                    (void)vmsvga3d_gb_shader_materialize(s, cid, shid, type);
+                }
 
                 if (shid >= SVGA3D_MAX_SHADERIDS ||
                     (shader = context->shader[type_index][shid]) == NULL ||
@@ -4764,6 +4875,15 @@ static bool vmsvga3d_dxvk_apply_context_shaders(
             if (constants == NULL || limit == 0 ||
                 target == VMSVGA3D_D3D9_CONST_TARGET_INVALID) {
                 return false;
+            }
+
+            /* D3D9 Pixel Shader 3.0 only exposes 224 float constant registers
+             * (c0..c223).  GB context restores mark all 256 SVGA slots valid,
+             * so clamping PS float uploads prevents SetPixelShaderConstantF
+             * from failing with D3DERR_INVALIDCALL on full replay. */
+            if (target == VMSVGA3D_D3D9_CONST_TARGET_PS_FLOAT &&
+                limit > 224u) {
+                limit = 224u;
             }
 
             switch (ctype) {

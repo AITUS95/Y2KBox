@@ -19230,6 +19230,7 @@ static bool vmsvga3d_handle_gb_shader(struct vmsvga_state_s *s,
     if (cmd == SVGA_3D_CMD_DEFINE_GB_SHADER &&
         size >= sizeof(SVGA3dCmdDefineGBShader)) {
         const SVGA3dCmdDefineGBShader *body = payload;
+        SVGAOTableShaderEntry prev;
         SVGAOTableShaderEntry entry = {
             .type = body->type,
             .sizeInBytes = body->sizeInBytes,
@@ -19241,7 +19242,17 @@ static bool vmsvga3d_handle_gb_shader(struct vmsvga_state_s *s,
             body->sizeInBytes != 0 &&
             body->sizeInBytes <= SVGA3D_MAX_SHADER_MEMORY_BYTES &&
             body->sizeInBytes % sizeof(uint32_t) == 0) {
+            bool had_prev = vmsvga3d_gb_shader_entry_read(s, body->shid, &prev);
+
             (void)vmsvga3d_gb_shader_entry_write(s, body->shid, &entry);
+            for (uint32_t cid = 0; cid < SVGA3D_MAX_CONTEXT_IDS; cid++) {
+                if (had_prev && prev.type != body->type) {
+                    (void)vmsvga3d_state_shader_destroy(s, cid, body->shid,
+                                                        prev.type);
+                }
+                (void)vmsvga3d_state_shader_destroy(s, cid, body->shid,
+                                                    body->type);
+            }
         }
     } else if (cmd == SVGA_3D_CMD_DESTROY_GB_SHADER &&
                size >= sizeof(SVGA3dCmdDestroyGBShader)) {
@@ -19270,9 +19281,18 @@ static bool vmsvga3d_handle_gb_shader(struct vmsvga_state_s *s,
             if (body->mobid == SVGA3D_INVALID_ID ||
                 (body->offsetInBytes <= mob->gbo.size &&
                  entry.sizeInBytes <= mob->gbo.size - body->offsetInBytes)) {
+                bool changed = entry.mobid != body->mobid ||
+                               entry.offsetInBytes != body->offsetInBytes;
+
                 entry.mobid = body->mobid;
                 entry.offsetInBytes = body->offsetInBytes;
                 (void)vmsvga3d_gb_shader_entry_write(s, body->shid, &entry);
+                if (changed) {
+                    for (uint32_t cid = 0; cid < SVGA3D_MAX_CONTEXT_IDS; cid++) {
+                        (void)vmsvga3d_state_shader_destroy(s, cid, body->shid,
+                                                            entry.type);
+                    }
+                }
             }
         }
     }

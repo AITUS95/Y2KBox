@@ -4627,18 +4627,14 @@ bool vmsvga3d_dxvk_surface_materialize(
     }
 
     if (resource_plan->set_autogen_filter &&
-        surface->d3d9_resource_type != VMSVGA3D_D3D9_HOST_RESOURCE_TEXTURE &&
-        surface->d3d9_resource_type != VMSVGA3D_D3D9_HOST_RESOURCE_CUBE_TEXTURE &&
-        surface->d3d9_resource_type != VMSVGA3D_D3D9_HOST_RESOURCE_VOLUME_TEXTURE) {
-        vmsvga3d_dxvk_surface_evict_d3d9(surface);
-        return false;
-    }
-
-    if (resource_plan->set_autogen_filter &&
-        !vmsvga3d_dxvk_d3d9_set_autogen_filter(
-            surface->d3d9_resource, resource_plan->autogen_filter)) {
-        vmsvga3d_dxvk_surface_evict_d3d9(surface);
-        return false;
+        (surface->d3d9_usage & VMSVGA3D_DXVK_D3DUSAGE_AUTOGENMIPMAP) != 0 &&
+        (surface->d3d9_resource_type == VMSVGA3D_D3D9_HOST_RESOURCE_TEXTURE ||
+         surface->d3d9_resource_type ==
+             VMSVGA3D_D3D9_HOST_RESOURCE_CUBE_TEXTURE ||
+         surface->d3d9_resource_type ==
+             VMSVGA3D_D3D9_HOST_RESOURCE_VOLUME_TEXTURE)) {
+        (void)vmsvga3d_dxvk_d3d9_set_autogen_filter(
+            surface->d3d9_resource, resource_plan->autogen_filter);
     }
 
     return true;
@@ -12512,6 +12508,13 @@ bool vmsvga3d_dxvk_surface_upload_level(
                                 NULL, 0);
         if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
             locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+            VMVGA_TRACE_LOCAL(
+                VMVGA_TRACE_3D,
+                "D3D9-DXVK result=FAIL operation=CubeLockRect sid=%u face=%u "
+                "mip=%u format=%u usage=0x%08x pitch=%d row_bytes=%u "
+                "hr=0x%08x",
+                surface->sid, face, mip, surface->d3d9_format,
+                surface->d3d9_usage, locked.pitch, row_bytes, (uint32_t)result);
             if (vmsvga3d_dxvk_succeeded(result)) {
                 cube_unlock_rect(surface->d3d9_bounce, face, mip);
             }
@@ -12525,11 +12528,25 @@ bool vmsvga3d_dxvk_surface_upload_level(
         }
         result = cube_unlock_rect(surface->d3d9_bounce, face, mip);
         if (!vmsvga3d_dxvk_succeeded(result)) {
+            VMVGA_TRACE_LOCAL(
+                VMVGA_TRACE_3D,
+                "D3D9-DXVK result=FAIL operation=CubeUnlockRect sid=%u face=%u "
+                "mip=%u hr=0x%08x",
+                surface->sid, face, mip, (uint32_t)result);
             return false;
         }
         result = update_texture(dxvk->d3d9_device, surface->d3d9_bounce,
                                 surface->d3d9_resource);
-        return vmsvga3d_dxvk_succeeded(result);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            VMVGA_TRACE_LOCAL(
+                VMVGA_TRACE_3D,
+                "D3D9-DXVK result=FAIL operation=CubeUpdateTexture sid=%u "
+                "face=%u mip=%u format=%u usage=0x%08x hr=0x%08x",
+                surface->sid, face, mip, surface->d3d9_format,
+                surface->d3d9_usage, (uint32_t)result);
+            return false;
+        }
+        return true;
     }
 
     if (surface->d3d9_resource_type ==
@@ -12556,6 +12573,14 @@ bool vmsvga3d_dxvk_surface_upload_level(
             locked_box.row_pitch < 0 || locked_box.slice_pitch < 0 ||
             (uint32_t)locked_box.row_pitch < row_bytes ||
             (uint32_t)locked_box.slice_pitch < row_bytes * (uint64_t)rows) {
+            VMVGA_TRACE_LOCAL(
+                VMVGA_TRACE_3D,
+                "D3D9-DXVK result=FAIL operation=VolumeLockBox sid=%u level=%u "
+                "format=%u usage=0x%08x row_pitch=%d slice_pitch=%d "
+                "row_bytes=%u rows=%u hr=0x%08x",
+                surface->sid, level, surface->d3d9_format, surface->d3d9_usage,
+                locked_box.row_pitch, locked_box.slice_pitch, row_bytes, rows,
+                (uint32_t)result);
             if (vmsvga3d_dxvk_succeeded(result)) {
                 volume_unlock_box(surface->d3d9_bounce, level);
             }
@@ -12573,11 +12598,25 @@ bool vmsvga3d_dxvk_surface_upload_level(
         }
         result = volume_unlock_box(surface->d3d9_bounce, level);
         if (!vmsvga3d_dxvk_succeeded(result)) {
+            VMVGA_TRACE_LOCAL(
+                VMVGA_TRACE_3D,
+                "D3D9-DXVK result=FAIL operation=VolumeUnlockBox sid=%u "
+                "level=%u hr=0x%08x",
+                surface->sid, level, (uint32_t)result);
             return false;
         }
         result = update_texture(dxvk->d3d9_device, surface->d3d9_bounce,
                                 surface->d3d9_resource);
-        return vmsvga3d_dxvk_succeeded(result);
+        if (!vmsvga3d_dxvk_succeeded(result)) {
+            VMVGA_TRACE_LOCAL(
+                VMVGA_TRACE_3D,
+                "D3D9-DXVK result=FAIL operation=VolumeUpdateTexture sid=%u "
+                "level=%u format=%u usage=0x%08x hr=0x%08x",
+                surface->sid, level, surface->d3d9_format, surface->d3d9_usage,
+                (uint32_t)result);
+            return false;
+        }
+        return true;
     }
 
     if (depth != 1 ||
@@ -12594,6 +12633,12 @@ bool vmsvga3d_dxvk_surface_upload_level(
         !vmsvga3d_dxvk_get_method(
             dxvk->d3d9_device, VMSVGA3D_DXVK_IDIRECT3DDEVICE9_UPDATE_SURFACE,
             &update_surface, sizeof(update_surface))) {
+        VMVGA_TRACE_LOCAL(
+            VMVGA_TRACE_3D,
+            "D3D9-DXVK result=FAIL operation=UploadAcquire sid=%u level=%u "
+            "type=%u format=%u usage=0x%08x depth=%u",
+            surface->sid, level, (uint32_t)surface->d3d9_resource_type,
+            surface->d3d9_format, surface->d3d9_usage, depth);
         goto out;
     }
 
@@ -12602,6 +12647,12 @@ bool vmsvga3d_dxvk_surface_upload_level(
     qemu_perf_stats_end(QEMU_PERF_DXVK_UPLOAD_TEXTURE_LOCK, perf_start_ns);
     if (!vmsvga3d_dxvk_succeeded(result) || locked.bits == NULL ||
         locked.pitch < 0 || (uint32_t)locked.pitch < row_bytes) {
+        VMVGA_TRACE_LOCAL(
+            VMVGA_TRACE_3D,
+            "D3D9-DXVK result=FAIL operation=UploadLockRect sid=%u level=%u "
+            "format=%u usage=0x%08x pitch=%d row_bytes=%u hr=0x%08x",
+            surface->sid, level, surface->d3d9_format, surface->d3d9_usage,
+            locked.pitch, row_bytes, (uint32_t)result);
         if (vmsvga3d_dxvk_succeeded(result)) {
             unlock_rect(source_surface);
         }
@@ -12623,6 +12674,11 @@ bool vmsvga3d_dxvk_surface_upload_level(
     result = unlock_rect(source_surface);
     qemu_perf_stats_end(QEMU_PERF_DXVK_UPLOAD_TEXTURE_UNLOCK, perf_start_ns);
     if (!vmsvga3d_dxvk_succeeded(result)) {
+        VMVGA_TRACE_LOCAL(
+            VMVGA_TRACE_3D,
+            "D3D9-DXVK result=FAIL operation=UploadUnlockRect sid=%u level=%u "
+            "hr=0x%08x",
+            surface->sid, level, (uint32_t)result);
         goto out;
     }
 
@@ -12630,6 +12686,14 @@ bool vmsvga3d_dxvk_surface_upload_level(
     result = update_surface(dxvk->d3d9_device, source_surface, NULL,
                             destination_surface, NULL);
     qemu_perf_stats_end(QEMU_PERF_DXVK_UPLOAD_TEXTURE_UPDATE, perf_start_ns);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        VMVGA_TRACE_LOCAL(
+            VMVGA_TRACE_3D,
+            "D3D9-DXVK result=FAIL operation=UpdateSurface sid=%u level=%u "
+            "type=%u format=%u usage=0x%08x hr=0x%08x",
+            surface->sid, level, (uint32_t)surface->d3d9_resource_type,
+            surface->d3d9_format, surface->d3d9_usage, (uint32_t)result);
+    }
     success = vmsvga3d_dxvk_succeeded(result);
 
 out:
@@ -18797,7 +18861,8 @@ bool vmsvga3d_dxvk_shader_constants(VMSVGA3DDxvk *dxvk, uint32_t target,
         target == VMSVGA3D_D3D9_CONST_TARGET_PS_BOOL) {
         VMSVGA3DDxvkSetShaderConstantB set_constant = NULL;
 
-        if (count > SVGA3D_CONSTBOOLREG_MAX) {
+        if (reg >= SVGA3D_CONSTBOOLREG_MAX ||
+            count > SVGA3D_CONSTBOOLREG_MAX - reg) {
             return false;
         }
         for (i = 0; i < count; i++) {
@@ -18809,7 +18874,8 @@ bool vmsvga3d_dxvk_shader_constants(VMSVGA3DDxvk *dxvk, uint32_t target,
                target == VMSVGA3D_D3D9_CONST_TARGET_PS_INT) {
         VMSVGA3DDxvkSetShaderConstantI set_constant = NULL;
 
-        if (count > SVGA3D_CONSTINTREG_MAX) {
+        if (reg >= SVGA3D_CONSTINTREG_MAX ||
+            count > SVGA3D_CONSTINTREG_MAX - reg) {
             return false;
         }
         memcpy(converted.i, values, (size_t)count * 4u * sizeof(values[0]));
@@ -18817,8 +18883,12 @@ bool vmsvga3d_dxvk_shader_constants(VMSVGA3DDxvk *dxvk, uint32_t target,
         result = set_constant(dxvk->d3d9_device, reg, converted.i, count);
     } else {
         VMSVGA3DDxvkSetShaderConstantF set_constant = NULL;
+        uint32_t max_regs =
+            target == VMSVGA3D_D3D9_CONST_TARGET_PS_FLOAT
+                ? 224u
+                : SVGA3D_CONSTREG_MAX;
 
-        if (count > SVGA3D_CONSTREG_MAX) {
+        if (reg >= max_regs || count > max_regs - reg) {
             return false;
         }
         memcpy(converted.f, values, (size_t)count * 4u * sizeof(values[0]));
@@ -18826,7 +18896,16 @@ bool vmsvga3d_dxvk_shader_constants(VMSVGA3DDxvk *dxvk, uint32_t target,
         result = set_constant(dxvk->d3d9_device, reg, converted.f, count);
     }
 
-    return vmsvga3d_dxvk_succeeded(result);
+    if (!vmsvga3d_dxvk_succeeded(result)) {
+        VMVGA_TRACE_LOCAL(
+            VMVGA_TRACE_3D,
+            "D3D9-DXVK result=FAIL operation=SetShaderConstant target=%u "
+            "reg=%u count=%u hr=0x%08x",
+            target, reg, count, (uint32_t)result);
+        return false;
+    }
+
+    return true;
 #else
     (void)dxvk;
     (void)target;
