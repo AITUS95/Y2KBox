@@ -1,6 +1,6 @@
 # Y2KBox active session context
 
-> Rolling working summary derived from `WORKLOG.md`. This is a navigation and continuity aid, not a replacement for the append-only historical record. `TASKS.md` remains authoritative for task status; `HANDOFF.md` remains authoritative for project decisions and operating instructions. Recent session notes at the bottom include Sessions 183–192; older context above is retained for continuity.
+> Rolling working summary derived from `WORKLOG.md`. This is a navigation and continuity aid, not a replacement for the append-only historical record. `TASKS.md` remains authoritative for task status; `HANDOFF.md` remains authoritative for project decisions and operating instructions. Recent session notes at the bottom include Sessions 185–194; older context above is retained for continuity.
 
 ## How to use this file
 
@@ -272,3 +272,8 @@
 - Audited closed PR #12 (`09d8c8e8fb`) against `main` (`2b6309425a`, post-PR #28) and selectively recovered only the host-x87 optimizations: 30-op register-preserving x86-64 JIT trampolines (hardened with `fptags` underflow guards, `fnstsw` `SW.C1` capture, exact `0x7ffe`/`0x7fe` normal bounds, and zero-overhead opt-in stats), inline `FNSTCW`, and hardened masked `FLDCW` hot-keep.
 - Deliberately excluded VMVGA, QHT/JumpCache/SoftTLB, `RDPMC`, host-libm trig/`FRNDINT`, and `#PF`-unsafe `FSTS`/`FSTL` trampolines.
 - Added independent `Y2KBOX_NO_HX87_JIT=1`, appended `hx87_jit_enabled`/`hx87_jit_fast` to `Y2KBOX_FP_PATH_STATS`, updated `xp/x87verify/`, `xp/fpuverify/`, and `xp/cpuburn/`, verified standalone x86-64 harness (`29,824/29,824` live checks, `1.15×` median standalone `faddl` microbenchmark) and `cpuburn` (`13/13` unit tests), and pushed branch to open PR for hosted CI and owner Windows XP validation.
+
+### Session 194 — PR #32 (`feat/gpu-identity-compat`): GPU Compatibility Identity, XP Guest Tools, guest D3D9 tracing, and SVGA3D RT blend/sRGB-write fix
+- Implemented host-controlled GPU Compatibility Identity (`Native VMware SVGA II`, `NVIDIA GeForce 6800 GT`, `ATI Radeon X1300`) and XP Guest Tools ISO (`Y2KBoxTools.exe`, `y2kbox_gpu.dll` with `#pragma pack(4)` ABI fix, CD-ROM/in-use Error 5 upgrade fix, `RTBlend` probe, and opt-in `C:\y2kbox_d3d9_trace.txt` D3D9 startup tracer).
+- Guest tracer isolated *The Sims 2*'s DX9c startup failure to missing `D3DUSAGE_RENDERTARGET` in `vmsvga3d_dxvk_d3d9_qualify_format_caps()` (`hw/display/vmware_vga_dxvk.c`, `5a66125d`), which had caused Windows host `d3d9.dll` to fail RT blend/sRGB-write queries across all RT formats. Documented `cdcmp`/`cdcmp2` + guest tracing in `README.md` and recorded the guest-side tracing evidence & long-term expansion direction in `TASKS.md` (`T28`/`T29`).
+- All 17 CI & Codacy checks passed on `5a66125d`. Owner confirmed in Windows XP: `RTBlend=0x00000000`, *The Sims 2* launches cleanly in hardware D3D9 under `GeForce 6800 GT` (`1024x768`, smooth camera), *F1 Challenge* and *Joint Operations* work, and games feel subjectively faster (not yet A/B benchmarked; attributable to the host format-cap fix and hardware GPU profiles, not inactive tracing). *The Sims 2*'s in-game gray-terrain/missing-3D-objects rendering capture (`y2kbox-log-20261213-152524.{png,log.gz}`) is tracked as a separate SVGA3D shader/rendering follow-up outside PR #32.
