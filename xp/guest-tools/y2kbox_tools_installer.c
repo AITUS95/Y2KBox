@@ -11,6 +11,7 @@
  */
 
 #include "y2kbox_d3d9_probe.h"
+#include "y2kbox_dll_deploy.h"
 #include <stdio.h>
 
 #define APPINIT_REG_KEY   "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows"
@@ -180,6 +181,8 @@ static int do_install(char *msg, size_t msg_cap)
     char src[MAX_PATH];
     char dst[MAX_PATH];
     char reg_err[256];
+    DWORD err = ERROR_SUCCESS;
+    int deferred = 0;
 
     get_local_dll_path(src, sizeof(src));
     get_system32_dll_path(dst, sizeof(dst));
@@ -193,27 +196,21 @@ static int do_install(char *msg, size_t msg_cap)
         return 0;
     }
 
-    if (!CopyFileA(src, dst, FALSE)) {
-        DWORD err = GetLastError();
-        if (err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED) {
-            char tmp[MAX_PATH];
-            snprintf(tmp, sizeof(tmp), "%s.new", dst);
-            if (CopyFileA(src, tmp, FALSE) &&
-                MoveFileExA(tmp, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_DELAY_UNTIL_REBOOT)) {
-                if (!update_appinit_registration(1, reg_err, sizeof(reg_err))) {
-                    snprintf(msg, msg_cap, "%s", reg_err);
-                    return 0;
-                }
-                snprintf(msg, msg_cap,
-                         "Updated %s (replacement scheduled on next reboot because a running app is using the old copy).",
-                         SHIM_DLL_NAME);
-                return 1;
-            }
+    if (!y2kbox_copy_file_normal(src, dst, &err)) {
+        DWORD swap_err = 0;
+        DWORD stage_err = 0;
+        if (y2kbox_swap_in_use_dll(src, dst, &swap_err)) {
+            deferred = 0;
+        } else if (y2kbox_stage_dll_for_reboot(src, dst, &stage_err)) {
+            deferred = 1;
+        } else {
+            snprintf(msg, msg_cap,
+                     "Failed to install %s into System32 (copy=%lu, swap=%lu, stage=%lu). "
+                     "Please run Y2KBoxTools.exe as Administrator.",
+                     SHIM_DLL_NAME, (unsigned long)err,
+                     (unsigned long)swap_err, (unsigned long)stage_err);
+            return 0;
         }
-        snprintf(msg, msg_cap,
-                 "Failed to copy %s to System32 (error %lu). Run as Administrator.",
-                 SHIM_DLL_NAME, (unsigned long)err);
-        return 0;
     }
 
     if (!update_appinit_registration(1, reg_err, sizeof(reg_err))) {
@@ -221,11 +218,17 @@ static int do_install(char *msg, size_t msg_cap)
         return 0;
     }
 
-    snprintf(msg, msg_cap,
-             "Y2KBox GPU Compatibility Helper installed!\r\n\r\n"
-             "Every newly launched Direct3D 8/9/DirectDraw game will now "
-             "automatically use the GPU identity selected in Y2KBox "
-             "(Settings > Display) without per-game file edits.");
+    if (deferred) {
+        snprintf(msg, msg_cap,
+                 "Updated %s (replacement scheduled on next reboot because a running app is using the old copy).",
+                 SHIM_DLL_NAME);
+    } else {
+        snprintf(msg, msg_cap,
+                 "Y2KBox GPU Compatibility Helper installed!\r\n\r\n"
+                 "Every newly launched Direct3D 8/9/DirectDraw game will now "
+                 "automatically use the GPU identity selected in Y2KBox "
+                 "(Settings > Display) without per-game file edits.");
+    }
     return 1;
 }
 
@@ -241,8 +244,7 @@ static int do_uninstall(char *msg, size_t msg_cap)
 
     get_system32_dll_path(dst, sizeof(dst));
     if (dst[0] && GetFileAttributesA(dst) != INVALID_FILE_ATTRIBUTES) {
-        if (!DeleteFileA(dst)) {
-            MoveFileExA(dst, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
+        if (!y2kbox_remove_dll(dst)) {
             snprintf(msg, msg_cap,
                      "Unregistered from AppInit_DLLs. %s will be removed on next reboot.",
                      SHIM_DLL_NAME);

@@ -38,6 +38,7 @@ echo "[guest-tools] Compiling Y2KBoxTools.exe with $CC..."
     -o "$OUT_DIR/Y2KBoxTools.exe" \
     "$SCRIPT_DIR/y2kbox_tools_installer.c" \
     "$SCRIPT_DIR/y2kbox_d3d9_probe.c" \
+    "$SCRIPT_DIR/y2kbox_dll_deploy.c" \
     "$SCRIPT_DIR/y2kbox_vmport_client.c" \
     -lkernel32 -luser32 -lgdi32 -ladvapi32
 
