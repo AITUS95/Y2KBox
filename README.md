@@ -190,6 +190,8 @@ Additional `y2kbox-telem-lock` lines break observed lock attempts and cycles dow
 
 For D3D8, `y2kbox-telem-vp` reports partial `GetRenderState(SOFTWAREVERTEXPROCESSING)` samples at device creation, state changes, reset, state-block application and Present. These are not per-draw execution modes; failed queries count as unknown. `y2kbox-telem-sub` breaks the existing submission bucket down into draw, SetTexture, SetRenderState and Present counts/cycles; transform and light calls are not included. Instrumentation has overhead when enabled.
 
+For bounded DISCARD investigation, additionally create `C:\y2kbox_discard_probe.txt` before starting the game. At most one observed VB/IB DISCARD per process per second emits paired `y2kbox-telem-discard` begin/end RPC markers; match `pid/tid/id` to locate a coarse FIFO/fence/SYNC log window. Guest RDTSC and host log ordering are not a common calibrated clock, asynchronous events can interleave, and the marker RPCs perturb scheduling. The window does not establish a wait cause; samples are incomplete and markers outside the capture are lost. See the Guest Tools disc README for fields and limits.
+
 **Advanced graphics diagnostics:** Developers investigating VMware SVGA graphics issues can optionally enable `VMVGA_TRACE_DEEP_GB_UPDATE` at compile time to capture detailed successful GB-UPDATE operations. This trace is **disabled by default** because it can generate substantial logging volume. It is intended for targeted graphics investigations, not ordinary tester logging; the regular Detailed capture hotkey does not require it.
 
 ### Which version of QEMU is Y2KBox based on?
