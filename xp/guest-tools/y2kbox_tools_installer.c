@@ -357,7 +357,7 @@ static void refresh_status_text(void)
              host_connected ? (unsigned long)prof->vendor_id : 0ul,
              host_connected ? (unsigned long)prof->device_id : 0ul,
              !telem_set ? "Not set (off unless C:\\y2kbox_d3d_telemetry.txt exists)" :
-             telem_on ? "ON (games launched from now on)" : "OFF");
+             telem_on ? "ON - launch the game AFTER enabling (running games unaffected)" : "OFF");
 
     if (g_status_edit) {
         SetWindowTextA(g_status_edit, status);
@@ -378,7 +378,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SendMessageA(g_status_edit, WM_SETFONT, (WPARAM)font, TRUE);
 
         g_telemetry_chk = CreateWindowA(
-            "BUTTON", "Enable D3D telemetry (applies to games started afterwards)",
+            "BUTTON", "Enable D3D telemetry (then launch the game; running games unaffected)",
             WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
             14, 192, 456, 20, hwnd, (HMENU)(uintptr_t)IDC_CHK_TELEMETRY, NULL, NULL);
         SendMessageA(g_telemetry_chk, WM_SETFONT, (WPARAM)font, TRUE);

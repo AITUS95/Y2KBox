@@ -96,8 +96,8 @@ Optional Direct3D 8/9 frame-time telemetry (off by default, 0% overhead off):
 - Tick "Enable D3D telemetry" in Y2KBoxTools.exe (sets
   guestinfo.y2kbox.telemetry_enabled=1 on the host), or create the empty file
   C:\y2kbox_d3d_telemetry.txt (used only while the host value is unset; an
-  explicit host 0/1 wins). Games pick the setting up at their next launch.
-- Start a Detailed capture (Ctrl+Alt+L); every ~5 s each game appends one line
+  explicit host 0/1 wins). Games only read it when they start: enable it, THEN launch the game.
+- Start a Detailed capture (Ctrl+Alt+L); every second each game appends one line
   to y2kbox-log-*.log.gz, for example:
   y2kbox-telem api=d3d8 pid=1234 exe=hd2.exe vp=hw ms=5000 frames=300
   frame_kc=16000 max_kc=40000 sub_kc=3000 present_kc=900 lock_kc=0 locks=0 draws=450

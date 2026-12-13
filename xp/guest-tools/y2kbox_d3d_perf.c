@@ -6,7 +6,7 @@
  * no per-call cost. When enabled it splits RDTSC cycles per frame into total
  * (Present to Present), D3D submission (draw/state/Present calls) and Lock
  * stalls, and a lazily started thread sends one compact summary line every
- * ~5 s over VMPort GuestRPC ("log y2kbox-telem ..."). RDTSC under TCG is
+ * ~1 s over VMPort GuestRPC ("log y2kbox-telem ..."). RDTSC under TCG is
  * virtual time, so cycle counts are only meaningful relative to each other.
  */
 
@@ -15,7 +15,7 @@
 
 #define Y2KBOX_TELEM_FLAG_PATH "C:\\y2kbox_d3d_telemetry.txt"
 #define Y2KBOX_TELEM_GUESTINFO "info-get guestinfo.y2kbox.telemetry_enabled"
-#define Y2KBOX_TELEM_INTERVAL_MS 5000
+#define Y2KBOX_TELEM_INTERVAL_MS 1000
 
 #define Y2K_D3DPOOL_DEFAULT       0u
 #define Y2K_D3DUSAGE_RENDERTARGET 0x00000001ul
@@ -46,7 +46,7 @@ static unsigned long long g_last_present_t0;
 static volatile LONG g_flusher_started = 0;
 static const char *g_api = "d3d9";
 static volatile DWORD g_behavior = 0;
-static char g_exe_name[32] = "?";
+static char g_exe_name[16] = "?";
 
 /*
  * Lock classification is deliberately simple: resources created in
@@ -272,7 +272,7 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
         }
 
         format_vp_mode(g_behavior, vp, sizeof(vp));
-        /* Averages are in kilocycles per frame so they fit unsigned long. */
+        /* Kept under the 256-byte RPCI command cap. Averages are in kilocycles per frame so they fit unsigned long. */
         snprintf(cmd, sizeof(cmd),
                  "log y2kbox-telem api=%s pid=%lu exe=%s vp=%s ms=%lu frames=%lu "
                  "frame_kc=%lu max_kc=%lu sub_kc=%lu present_kc=%lu "
