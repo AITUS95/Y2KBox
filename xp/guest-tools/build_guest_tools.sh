@@ -104,6 +104,16 @@ Optional Direct3D 8/9 frame-time telemetry (off by default, 0% overhead off):
 - Each hooked CreateDevice sends a one-shot y2kbox-telem-init RPC. Start capture
   before launching the game to capture it; it is not replayed later.
   hooks=partial means at least one device vtable slot could not be hooked.
+- y2kbox-telem-lock records observed lock attempts, including failed calls and
+  all pools seen through hooked vtables. Each interval reports nonempty API and
+  type groups (vb, ib, ts=texture/surface). d/n/b/o are DISCARD, NOOVERWRITE,
+  both flags, or neither; each is count/total RDTSC cycles. t is GetTickCount.
+  partial=1: only hooked vtables are observed; sub-surfaces/back buffers and
+  other unhooked resources can be missing. These are not complete lock totals;
+  timings from concurrent or nested calls may overlap.
+- The original lock_kc/locks fields use a fixed pointer table. Collisions evict
+  entries and released addresses can become stale, so those fields can miss or
+  misclassify calls; they need not equal the observed breakdown.
 - Values are per-frame averages in kilocycles of RDTSC: frame = Present to
   Present, sub = D3D draw/state/Present call time (present is the Present part),
   lock = Lock/LockRect stalls on D3DPOOL_DEFAULT, render-target and dynamic

@@ -41,6 +41,7 @@ typedef struct {
 } Y2KBoxRpciChannel;
 
 static volatile LONG g_y2kbox_vmport_faulted = 0;
+static volatile LONG g_y2kbox_rpci_lock = 0;
 
 static LONG WINAPI y2kbox_vmport_veh(EXCEPTION_POINTERS *ep)
 {
@@ -132,6 +133,10 @@ int y2kbox_vmport_rpci(const char *cmd, char *out_buf, size_t out_cap)
     if (!cmd || !out_buf || out_cap < 2) {
         return 0;
     }
+    /* The fault flag and vectored exception handler are process-wide. */
+    while (InterlockedCompareExchange(&g_y2kbox_rpci_lock, 1, 0) != 0) {
+        Sleep(0);
+    }
     out_buf[0] = '\0';
 
     /* 1. Open RPCI channel */
@@ -141,7 +146,7 @@ int y2kbox_vmport_rpci(const char *cmd, char *out_buf, size_t out_cap)
     r.ecx = (Y2KBOX_RPCI_OPEN << 16) | Y2KBOX_VMPORT_CMD_MESSAGE;
     r.edx = Y2KBOX_VMPORT_PORT;
     if (!y2kbox_vmport_call(&r) || (((r.ecx >> 16) & Y2KBOX_RPCI_SUCCESS) == 0)) {
-        return 0;
+        goto out;
     }
 
     ch.channel_id = (r.edx >> 16) & 0xFFFFu;
@@ -196,6 +201,8 @@ int y2kbox_vmport_rpci(const char *cmd, char *out_buf, size_t out_cap)
 
 close_chan:
     y2kbox_rpci_step(&ch, Y2KBOX_RPCI_CLOSE, 0, 0, NULL);
+out:
+    InterlockedExchange(&g_y2kbox_rpci_lock, 0);
     return ok;
 }
 

@@ -5,8 +5,8 @@
  * (Direct3DCreate8/9). When disabled no vtable slot is patched, so there is
  * no per-call cost. When enabled it splits RDTSC cycles per frame into total
  * (Present to Present), D3D submission (draw/state/Present calls) and Lock
- * stalls, and a lazily started thread sends one compact summary line every
- * ~1 s over VMPort GuestRPC ("log y2kbox-telem ..."). RDTSC under TCG is
+ * stalls. A lazily started thread sends compact frame and observed-lock
+ * summaries about every second over VMPort GuestRPC. RDTSC under TCG is
  * virtual time, so cycle counts are only meaningful relative to each other.
  */
 
@@ -24,6 +24,8 @@
 #define Y2K_D3DCREATE_SOFTWARE_VP 0x00000020ul
 #define Y2K_D3DCREATE_HARDWARE_VP 0x00000040ul
 #define Y2K_D3DCREATE_MIXED_VP    0x00000080ul
+#define Y2K_D3DLOCK_NOOVERWRITE   0x00001000ul
+#define Y2K_D3DLOCK_DISCARD       0x00002000ul
 
 typedef enum {
     K_TEX9, K_SURF9, K_VB9, K_IB9, K_TEX8, K_SURF8, K_VB8, K_IB8, K_COUNT
@@ -35,6 +37,15 @@ typedef struct {
     void **orig;
 } Y2KSlotPatch;
 
+typedef struct {
+    unsigned long long count;
+    unsigned long long cycles;
+} Y2KLockBucket;
+
+enum { Y2K_LOCK_VB, Y2K_LOCK_IB, Y2K_LOCK_SURFACE, Y2K_LOCK_TYPES };
+enum { Y2K_LOCK_DISCARD, Y2K_LOCK_NOOVERWRITE, Y2K_LOCK_BOTH,
+       Y2K_LOCK_OTHER, Y2K_LOCK_FLAGS };
+
 static volatile LONG g_enabled_state = 0; /* 0 = unchecked, 1 = off, 2 = on */
 
 static volatile LONG g_stat_lock = 0;
@@ -42,6 +53,8 @@ static unsigned long long g_frames, g_frame_sum, g_frame_max;
 static unsigned long long g_submit_sum, g_present_sum, g_lock_sum;
 static unsigned long long g_draws, g_locks;
 static unsigned long long g_last_present_t0;
+/* Counts every observed hook call, independent of the lossy resource table. */
+static Y2KLockBucket g_lock_breakdown[2][Y2K_LOCK_TYPES][Y2K_LOCK_FLAGS];
 
 static volatile LONG g_flusher_started = 0;
 static const char *g_api = "d3d9";
@@ -85,11 +98,21 @@ static void add_submit(unsigned long long cycles, unsigned draw)
     stat_unlock();
 }
 
-static void add_lock(unsigned long long cycles)
+static void add_lock(unsigned long long cycles, int tracked,
+                     unsigned api, unsigned type, DWORD flags)
 {
+    DWORD mode = flags & (Y2K_D3DLOCK_DISCARD | Y2K_D3DLOCK_NOOVERWRITE);
+    unsigned flag = mode == Y2K_D3DLOCK_DISCARD ? Y2K_LOCK_DISCARD :
+                    mode == Y2K_D3DLOCK_NOOVERWRITE ? Y2K_LOCK_NOOVERWRITE :
+                    mode ? Y2K_LOCK_BOTH : Y2K_LOCK_OTHER;
+
     stat_lock();
-    g_lock_sum += cycles;
-    g_locks++;
+    if (tracked) {
+        g_lock_sum += cycles;
+        g_locks++;
+    }
+    g_lock_breakdown[api][type][flag].count++;
+    g_lock_breakdown[api][type][flag].cycles += cycles;
     stat_unlock();
 }
 
@@ -100,25 +123,24 @@ static size_t res_index(const void *p)
 
 static int res_is_tracked(const void *p)
 {
-    return g_res_table[res_index(p)] == p;
+    return InterlockedCompareExchangePointer(&g_res_table[res_index(p)],
+                                              NULL, NULL) == p;
 }
 
 /* ---- Lock hooks (shapes are identical for D3D8 and D3D9) ---- */
 
-#define LOCK_HOOK(fn, PARAMS, ARGS) \
+#define LOCK_HOOK(fn, PARAMS, ARGS, API, TYPE) \
     static void *g_orig_##fn; \
     static HRESULT WINAPI fn PARAMS \
     { \
         typedef HRESULT (WINAPI *fn##_pfn) PARAMS; \
         fn##_pfn orig = (fn##_pfn)g_orig_##fn; \
         unsigned long long t0; \
+        int tracked = res_is_tracked(self); \
         HRESULT hr; \
-        if (!res_is_tracked(self)) { \
-            return orig ARGS; \
-        } \
         t0 = y2k_rdtsc(); \
         hr = orig ARGS; \
-        add_lock(y2k_rdtsc() - t0); \
+        add_lock(y2k_rdtsc() - t0, tracked, API, TYPE, flags); \
         return hr; \
     }
 
@@ -129,14 +151,14 @@ static int res_is_tracked(const void *p)
 #define BUF_LOCK_PARAMS (void *self, UINT off, UINT size, void **data, DWORD flags)
 #define BUF_LOCK_ARGS (self, off, size, data, flags)
 
-LOCK_HOOK(hook_Tex9Lock, TEX_LOCK_PARAMS, TEX_LOCK_ARGS)
-LOCK_HOOK(hook_Surf9Lock, SURF_LOCK_PARAMS, SURF_LOCK_ARGS)
-LOCK_HOOK(hook_VB9Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS)
-LOCK_HOOK(hook_IB9Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS)
-LOCK_HOOK(hook_Tex8Lock, TEX_LOCK_PARAMS, TEX_LOCK_ARGS)
-LOCK_HOOK(hook_Surf8Lock, SURF_LOCK_PARAMS, SURF_LOCK_ARGS)
-LOCK_HOOK(hook_VB8Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS)
-LOCK_HOOK(hook_IB8Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS)
+LOCK_HOOK(hook_Tex9Lock, TEX_LOCK_PARAMS, TEX_LOCK_ARGS, 1, Y2K_LOCK_SURFACE)
+LOCK_HOOK(hook_Surf9Lock, SURF_LOCK_PARAMS, SURF_LOCK_ARGS, 1, Y2K_LOCK_SURFACE)
+LOCK_HOOK(hook_VB9Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS, 1, Y2K_LOCK_VB)
+LOCK_HOOK(hook_IB9Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS, 1, Y2K_LOCK_IB)
+LOCK_HOOK(hook_Tex8Lock, TEX_LOCK_PARAMS, TEX_LOCK_ARGS, 0, Y2K_LOCK_SURFACE)
+LOCK_HOOK(hook_Surf8Lock, SURF_LOCK_PARAMS, SURF_LOCK_ARGS, 0, Y2K_LOCK_SURFACE)
+LOCK_HOOK(hook_VB8Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS, 0, Y2K_LOCK_VB)
+LOCK_HOOK(hook_IB8Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS, 0, Y2K_LOCK_IB)
 
 /* Vtable slots: IDirect3DTexture9::LockRect=19, Surface9::LockRect=13,
  * VertexBuffer9/IndexBuffer9::Lock=11, Texture8::LockRect=16,
@@ -157,12 +179,10 @@ static void note_resource(void *obj, Y2KResKind kind, int tracked)
     size_t i = res_index(obj);
 
     if (!tracked) {
-        if (g_res_table[i] == obj) {
-            g_res_table[i] = NULL;
-        }
+        InterlockedCompareExchangePointer(&g_res_table[i], NULL, obj);
         return;
     }
-    g_res_table[i] = obj;
+    InterlockedExchangePointer(&g_res_table[i], obj);
     y2kbox_patch_vtable_slot(obj, g_lock_patch[kind].slot,
                              g_lock_patch[kind].hook, g_lock_patch[kind].orig);
 }
@@ -241,6 +261,37 @@ static void format_vp_mode(DWORD b, char *out, size_t cap)
     snprintf(out, cap, "%s%s", mode, (b & Y2K_D3DCREATE_PURE) ? "+pure" : "");
 }
 
+static void report_lock_breakdown(
+    const Y2KLockBucket buckets[2][Y2K_LOCK_TYPES][Y2K_LOCK_FLAGS], DWORD now)
+{
+    static const char *const types[] = { "vb", "ib", "ts" };
+    unsigned api, type;
+
+    for (api = 0; api < 2; api++) {
+        for (type = 0; type < Y2K_LOCK_TYPES; type++) {
+            const Y2KLockBucket *b = buckets[api][type];
+            char cmd[256], reply[64];
+            int n;
+
+            if (!b[0].count && !b[1].count && !b[2].count && !b[3].count) {
+                continue;
+            }
+            n = snprintf(cmd, sizeof(cmd),
+                         "log y2kbox-telem-lock pid=%lu t=%lu api=%u type=%.2s "
+                         "d=%llu/%llu n=%llu/%llu b=%llu/%llu o=%llu/%llu partial=1",
+                         (unsigned long)GetCurrentProcessId(), (unsigned long)now,
+                         api + 8, types[type],
+                         b[0].count, b[0].cycles, b[1].count, b[1].cycles,
+                         b[2].count, b[2].cycles, b[3].count, b[3].cycles);
+            if (n <= 0 || (size_t)n >= sizeof(cmd) ||
+                !y2kbox_vmport_rpci(cmd, reply, sizeof(reply)) ||
+                reply[0] != '1') {
+                OutputDebugStringA("y2kbox-telem-lock: RPCI log request failed\n");
+            }
+        }
+    }
+}
+
 static DWORD WINAPI telemetry_flusher(LPVOID arg)
 {
     DWORD last_tick = GetTickCount();
@@ -251,6 +302,7 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
         char vp[16];
         char cmd[256];
         char reply[64];
+        Y2KLockBucket lock_breakdown[2][Y2K_LOCK_TYPES][Y2K_LOCK_FLAGS];
         DWORD now, dt_ms;
 
         Sleep(Y2KBOX_TELEM_INTERVAL_MS);
@@ -259,14 +311,17 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
         frames = g_frames; fsum = g_frame_sum; fmax = g_frame_max;
         ssum = g_submit_sum; psum = g_present_sum; lsum = g_lock_sum;
         draws = g_draws; locks = g_locks;
+        memcpy(lock_breakdown, g_lock_breakdown, sizeof(lock_breakdown));
         g_frames = g_frame_sum = g_frame_max = 0;
         g_submit_sum = g_present_sum = g_lock_sum = 0;
         g_draws = g_locks = 0;
+        memset(g_lock_breakdown, 0, sizeof(g_lock_breakdown));
         stat_unlock();
 
         now = GetTickCount();
         dt_ms = now - last_tick;
         last_tick = now;
+        report_lock_breakdown(lock_breakdown, now);
         if (frames == 0) {
             continue;
         }
