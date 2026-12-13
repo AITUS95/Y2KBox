@@ -67,6 +67,16 @@ bool y2kbox_preferences_set_hide_usage_guide(bool hide);
 bool y2kbox_preferences_get_start_fullscreen(void);
 bool y2kbox_preferences_set_start_fullscreen(bool enabled);
 
+/* GPU compatibility identity presets persisted under [Display] GPUIdentity. */
+enum {
+    Y2KBOX_GPU_IDENTITY_NVIDIA_6800GT = 0,
+    Y2KBOX_GPU_IDENTITY_ATI_X800XT    = 1,
+    Y2KBOX_GPU_IDENTITY_NATIVE        = 2,
+};
+int y2kbox_preferences_get_gpu_identity(void);
+bool y2kbox_preferences_set_gpu_identity(int profile);
+const char *y2kbox_preferences_gpu_identity_key(int profile);
+
 #ifdef __cplusplus
 }
 #endif

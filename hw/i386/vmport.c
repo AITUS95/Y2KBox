@@ -34,6 +34,7 @@
 #include "hw/isa/isa.h"
 #include "hw/i386/vmport.h"
 #include "hw/i386/vmport-vmvga.h"
+#include "hw/i386/vmport-gpu-identity.h"
 
 #ifndef QEMU_VERSION_MAJOR
 #error "qemu-vmvga requires QEMU_VERSION_MAJOR from QEMU's build configuration"
@@ -453,6 +454,30 @@ static void vmport_guestrpc_set_reply(VMPortGuestRPCChannel *channel,
     channel->state.reply_pos = 0;
 }
 
+static const char *vmport_gpu_identity_profile = "nvidia-6800gt";
+
+void vmport_set_gpu_identity_profile(const char *profile)
+{
+    const char *canonical = "nvidia-6800gt";
+
+    if (profile != NULL) {
+        if (!strcmp(profile, "ati-x800xt")) {
+            canonical = "ati-x800xt";
+        } else if (!strcmp(profile, "native")) {
+            canonical = "native";
+        } else if (!strcmp(profile, "nvidia-6800gt")) {
+            canonical = "nvidia-6800gt";
+        }
+    }
+
+    qatomic_set(&vmport_gpu_identity_profile, canonical);
+}
+
+const char *vmport_get_gpu_identity_profile(void)
+{
+    return qatomic_read(&vmport_gpu_identity_profile);
+}
+
 static const char *vmport_guestrpc_guestinfo_override(const char *key)
 {
     if (vmport_guestrpc_enable_vm3d_logging) {
@@ -469,6 +494,10 @@ static const char *vmport_guestrpc_guestinfo_override(const char *key)
 
     if (!strcmp(key, "guestinfo.svga.wddm.buildType")) {
         return "release";
+    }
+
+    if (!strcmp(key, "guestinfo.y2kbox.gpu_identity")) {
+        return vmport_get_gpu_identity_profile();
     }
 
     return NULL;

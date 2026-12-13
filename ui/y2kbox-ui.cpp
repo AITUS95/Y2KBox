@@ -10,8 +10,10 @@
 #include "ui/y2kbox-preferences.h"
 #include "ui/y2kbox-diagnostics.h"
 #include "ui/y2kbox-ui-cdrom.h"
+#include "ui/y2kbox-cdrom.h"
 #include "ui/y2kbox-ui-floppy.h"
 #include "ui/y2kbox-ui-help.h"
+#include "hw/i386/vmport-gpu-identity.h"
 extern "C" {
 #include "system/runstate.h"
 }
@@ -28,7 +30,10 @@ static bool y2kbox_ui_initialized;
 static bool y2kbox_ui_show_about, y2kbox_ui_show_system_settings;
 static bool y2kbox_ui_show_display_settings;
 static bool y2kbox_ui_start_fullscreen;
+static int y2kbox_ui_gpu_identity;
 static std::string y2kbox_ui_display_error;
+static bool y2kbox_ui_show_guest_tools_notice;
+static std::string y2kbox_ui_guest_tools_notice;
 static bool y2kbox_ui_show_usage_guide;
 static bool y2kbox_ui_hide_usage_guide;
 static bool y2kbox_ui_usage_guide_save_error;
@@ -99,7 +104,50 @@ static bool y2kbox_ui_any_dialog_open(void)
            y2kbox_ui_secondary_notice_pending ||
            y2kbox_ui_show_restart_warning ||
            y2kbox_ui_show_diagnostic_restart_warning ||
-           y2kbox_ui_show_boot_priority_restart_warning;
+           y2kbox_ui_show_boot_priority_restart_warning ||
+           y2kbox_ui_show_guest_tools_notice;
+}
+
+static void y2kbox_ui_insert_guest_tools_disc(void)
+{
+    char *base_path = SDL_GetBasePath();
+    if (!base_path) {
+        y2kbox_ui_guest_tools_notice =
+            "Could not locate the Y2KBox application directory.";
+        y2kbox_ui_show_guest_tools_notice = true;
+        return;
+    }
+
+    char *iso_path = g_build_filename(base_path, "y2kbox-tools.iso", NULL);
+    SDL_free(base_path);
+
+    if (!g_file_test(iso_path, G_FILE_TEST_IS_REGULAR)) {
+        y2kbox_ui_guest_tools_notice =
+            std::string("Y2KBox Guest Tools disc image was not found:\n") +
+            iso_path +
+            "\n\nPlace y2kbox-tools.iso next to the Y2KBox executable and try again.";
+        g_free(iso_path);
+        y2kbox_ui_show_guest_tools_notice = true;
+        return;
+    }
+
+    char *error_message = nullptr;
+    if (!y2kbox_cdrom_mount_image(iso_path, &error_message)) {
+        y2kbox_ui_guest_tools_notice = error_message ?
+            error_message : "Unable to mount y2kbox-tools.iso.";
+        g_free(error_message);
+        g_free(iso_path);
+        y2kbox_ui_show_guest_tools_notice = true;
+        return;
+    }
+
+    g_free(iso_path);
+    y2kbox_ui_guest_tools_notice =
+        "Y2KBox Guest Tools disc inserted into the Windows XP CD-ROM drive.\n\n"
+        "Open the CD-ROM drive inside Windows XP and run Y2KBoxTools.exe once "
+        "to install the system-wide GPU compatibility helper.\n\n"
+        "Your saved startup CD-ROM preference was not changed.";
+    y2kbox_ui_show_guest_tools_notice = true;
 }
 
 static bool y2kbox_ui_is_qcow2(const std::filesystem::path &path)
@@ -347,12 +395,17 @@ extern "C" bool y2kbox_ui_init(SDL_Window *window, SDL_Renderer *renderer)
     y2kbox_ui_diagnostic_mode = y2kbox_preferences_get_diagnostic_mode();
     y2kbox_ui_boot_priority = y2kbox_preferences_get_boot_priority();
     y2kbox_ui_start_fullscreen = y2kbox_preferences_get_start_fullscreen();
+    y2kbox_ui_gpu_identity = y2kbox_preferences_get_gpu_identity();
+    vmport_set_gpu_identity_profile(
+        y2kbox_preferences_gpu_identity_key(y2kbox_ui_gpu_identity));
     y2kbox_ui_hide_usage_guide = y2kbox_preferences_get_hide_usage_guide();
     y2kbox_ui_show_usage_guide = !y2kbox_ui_hide_usage_guide;
 
     y2kbox_ui_show_about = false;
     y2kbox_ui_show_system_settings = false;
     y2kbox_ui_show_display_settings = false;
+    y2kbox_ui_show_guest_tools_notice = false;
+    y2kbox_ui_guest_tools_notice.clear();
     y2kbox_ui_show_hdd_browser = false;
     y2kbox_ui_show_cd_browser = false;
     y2kbox_ui_show_floppy_browser = false;
@@ -565,6 +618,9 @@ extern "C" void y2kbox_ui_render(SDL_Renderer *renderer, int logical_width,
                 g_free(favorite);
                 y2kbox_ui_cd_error.clear();
                 y2kbox_ui_show_cd_browser = true;
+            }
+            if (ImGui::MenuItem("Insert Y2KBox Guest Tools Disc")) {
+                y2kbox_ui_insert_guest_tools_disc();
             }
             if (ImGui::MenuItem("Mount/Eject Floppy Image")) {
                 char *favorite =
@@ -835,7 +891,7 @@ extern "C" void y2kbox_ui_render(SDL_Renderer *renderer, int logical_width,
 
 
     if (y2kbox_ui_show_display_settings) {
-        ImGui::SetNextWindowSize(ImVec2(480.0f, 150.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(520.0f, 290.0f), ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Display Settings", &y2kbox_ui_show_display_settings)) {
             bool start_fullscreen = y2kbox_ui_start_fullscreen;
             if (ImGui::Checkbox("Start in Fullscreen mode", &start_fullscreen)) {
@@ -847,7 +903,44 @@ extern "C" void y2kbox_ui_render(SDL_Renderer *renderer, int logical_width,
                 }
             }
             ImGui::TextDisabled("Applies the next time Y2KBox is launched.");
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+            ImGui::TextUnformatted("GPU Compatibility Identity");
+            static const char *const gpu_identity_labels[] = {
+                "NVIDIA GeForce 6800 GT (10DE:0045) - Recommended",
+                "ATI Radeon X800 XT (1002:4A4B)",
+                "Native VMware SVGA II (15AD:0405)"
+            };
+            int gpu_identity = y2kbox_ui_gpu_identity;
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::Combo("##GPUIdentity", &gpu_identity,
+                             gpu_identity_labels,
+                             IM_ARRAYSIZE(gpu_identity_labels))) {
+                if (y2kbox_preferences_set_gpu_identity(gpu_identity)) {
+                    y2kbox_ui_gpu_identity = gpu_identity;
+                    vmport_set_gpu_identity_profile(
+                        y2kbox_preferences_gpu_identity_key(gpu_identity));
+                    y2kbox_ui_display_error.clear();
+                } else {
+                    y2kbox_ui_display_error =
+                        "Could not save GPU compatibility identity preference.";
+                }
+            }
+            ImGui::TextWrapped(
+                "Reports a period-accurate D3D8/D3D9 GPU identity to Windows XP "
+                "games that reject VMware SVGA II (15AD:0405) in their video-card "
+                "databases (e.g. The Sims 2, SimCity 4, Oblivion). Requires a "
+                "one-time install of Y2KBox Guest Tools inside Windows XP. "
+                "Changes apply live on the next game launch.");
+            ImGui::Spacing();
+            if (ImGui::Button("Insert Y2KBox Guest Tools Disc")) {
+                y2kbox_ui_insert_guest_tools_disc();
+            }
+
             if (!y2kbox_ui_display_error.empty()) {
+                ImGui::Spacing();
                 ImGui::TextWrapped("%s", y2kbox_ui_display_error.c_str());
             }
         }
@@ -1058,6 +1151,22 @@ extern "C" void y2kbox_ui_render(SDL_Renderer *renderer, int logical_width,
         ImGui::TextWrapped("Review the setting, then restart Y2KBox for the change to take effect.");
         if (ImGui::Button("OK##SecondaryNotice")) {
             y2kbox_ui_secondary_notice.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    if (y2kbox_ui_show_guest_tools_notice) {
+        ImGui::OpenPopup("Y2KBox Guest Tools");
+        y2kbox_ui_show_guest_tools_notice = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("Y2KBox Guest Tools", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextWrapped("%s", y2kbox_ui_guest_tools_notice.c_str());
+        ImGui::Spacing();
+        if (ImGui::Button("OK##GuestToolsNotice")) {
+            y2kbox_ui_guest_tools_notice.clear();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
