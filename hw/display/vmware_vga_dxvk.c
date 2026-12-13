@@ -3335,8 +3335,10 @@ uint32_t vmsvga3d_dxvk_d3d9_qualify_format_caps(
 
     if ((result & SVGA3DFORMAT_OP_SRGBWRITE) != 0 &&
         !vmsvga3d_dxvk_d3d9_check_format(
-            dxvk, format, VMSVGA3D_DXVK_D3DUSAGE_QUERY_SRGBWRITE,
-            VMSVGA3D_DXVK_D3D9_RTYPE_TEXTURE)) {
+            dxvk, format,
+            VMSVGA3D_DXVK_D3DUSAGE_RENDERTARGET |
+                VMSVGA3D_DXVK_D3DUSAGE_QUERY_SRGBWRITE,
+            VMSVGA3D_DXVK_D3D9_RTYPE_SURFACE)) {
         result &= ~SVGA3DFORMAT_OP_SRGBWRITE;
     }
 
@@ -3378,7 +3380,9 @@ uint32_t vmsvga3d_dxvk_d3d9_qualify_format_caps(
 
     if ((result & rt_ops) != 0 && (result & SVGA3DFORMAT_OP_NOALPHABLEND) == 0 &&
         !vmsvga3d_dxvk_d3d9_check_format(
-            dxvk, format, VMSVGA3D_DXVK_D3DUSAGE_QUERY_POSTPIXELSHADER_BLENDING,
+            dxvk, format,
+            VMSVGA3D_DXVK_D3DUSAGE_RENDERTARGET |
+                VMSVGA3D_DXVK_D3DUSAGE_QUERY_POSTPIXELSHADER_BLENDING,
             VMSVGA3D_DXVK_D3D9_RTYPE_SURFACE)) {
         result |= SVGA3DFORMAT_OP_NOALPHABLEND;
     }

@@ -68,8 +68,30 @@ jobs:
           cat changed-files.txt
           echo "build_artifacts=$build_artifacts" >> "$GITHUB_OUTPUT"
 
-  linux:
+  guest-tools:
+    name: Windows XP Guest Tools (y2kbox-tools.iso)
     needs: changes
+    if: needs.changes.outputs.build_artifacts == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run guest-tools ISO unit tests
+        run: python3 -m unittest discover -s xp/guest-tools -p 'test_*.py' -v
+      - name: Install i686 MinGW-w64 cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-i686 binutils-mingw-w64-i686
+      - name: Build y2kbox_gpu.dll, Y2KBoxTools.exe, and y2kbox-tools.iso
+        run: bash xp/guest-tools/build_guest_tools.sh build/guest-tools
+      - name: Upload y2kbox-tools.iso
+        uses: actions/upload-artifact@v4
+        with:
+          name: y2kbox-guest-tools-iso
+          path: build/guest-tools/y2kbox-tools.iso
+          retention-days: 14
+
+  linux:
+    needs: [changes, guest-tools]
     if: needs.changes.outputs.build_artifacts == 'true'
     runs-on: ubuntu-24.04
     steps:
@@ -112,6 +134,11 @@ jobs:
             -device isa-debug-exit,iobase=0xf4,iosize=0x04 -drive file=vmport_ring3.img,format=raw,if=ide \
             -chardev stdio,id=d -device isa-debugcon,iobase=0x402,chardev=d | tee vmport_ring3.out || true
           grep -q '^OK' vmport_ring3.out
+          nasm -fbin ../xp/bench/vmport_gpu_identity_test.asm -o vmport_gpu_identity.img
+          ./qemu-system-i386 -L pc-bios -accel tcg -display none -monitor none -serial none -no-reboot \
+            -device isa-debug-exit,iobase=0xf4,iosize=0x04 -drive file=vmport_gpu_identity.img,format=raw,if=ide \
+            -chardev stdio,id=d -device isa-debugcon,iobase=0x402,chardev=d | tee vmport_gpu_identity.out || true
+          grep -q '^OK' vmport_gpu_identity.out
           nasm -fbin ../xp/bench/vectest.asm -o vectest.img
           ./qemu-system-i386 -L pc-bios -accel tcg -display none -monitor none -serial none -no-reboot \
             -device isa-debug-exit,iobase=0xf4,iosize=0x04 -drive file=vectest.img,format=raw,if=ide \
@@ -202,10 +229,17 @@ jobs:
           name: fpu-seq-failure-corpus-linux-x86_64
           path: build/fpuverify-work/cases.bin
           retention-days: 14
+      - name: Download y2kbox-tools.iso
+        if: needs.changes.outputs.build_artifacts == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: y2kbox-guest-tools-iso
+          path: dist
       - name: Package
         if: needs.changes.outputs.build_artifacts == 'true'
         run: |
           mkdir -p dist/pc-bios
+          test -f dist/y2kbox-tools.iso
           cp build/y2kbox dist/y2kbox
           cp pc-bios/*.bin pc-bios/*.rom dist/pc-bios/
           cp -r pc-bios/keymaps dist/pc-bios/keymaps
@@ -256,7 +290,7 @@ jobs:
           retention-days: 1
 
   windows:
-    needs: changes
+    needs: [changes, guest-tools]
     if: needs.changes.outputs.build_artifacts == 'true'
     runs-on: windows-latest
     defaults:
@@ -327,6 +361,11 @@ jobs:
             -device isa-debug-exit,iobase=0xf4,iosize=0x04 -drive file=vmport_ring3.img,format=raw,if=ide \
             -chardev file,id=d,path=vmport_ring3.out -device isa-debugcon,iobase=0x402,chardev=d || true
           cat vmport_ring3.out; grep -q '^OK' vmport_ring3.out
+          nasm -fbin ../xp/bench/vmport_gpu_identity_test.asm -o vmport_gpu_identity.img
+          ./qemu-system-i386.exe -L pc-bios -accel tcg -display none -monitor none -serial none -no-reboot \
+            -device isa-debug-exit,iobase=0xf4,iosize=0x04 -drive file=vmport_gpu_identity.img,format=raw,if=ide \
+            -chardev file,id=d,path=vmport_gpu_identity.out -device isa-debugcon,iobase=0x402,chardev=d || true
+          cat vmport_gpu_identity.out; grep -q '^OK' vmport_gpu_identity.out
           nasm -fbin ../xp/bench/vectest.asm -o vectest.img
           ./qemu-system-i386.exe -L pc-bios -accel tcg -display none -monitor none -serial none -no-reboot \
             -device isa-debug-exit,iobase=0xf4,iosize=0x04 -drive file=vectest.img,format=raw,if=ide \
@@ -407,10 +446,17 @@ jobs:
           name: fpu-seq-failure-corpus-windows-x86_64
           path: build/fpuverify-work/cases.bin
           retention-days: 14
+      - name: Download y2kbox-tools.iso
+        if: needs.changes.outputs.build_artifacts == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: y2kbox-guest-tools-iso
+          path: dist
       - name: Package (binaries, pc-bios, MSYS2 runtime DLLs)
         if: needs.changes.outputs.build_artifacts == 'true'
         run: |
           mkdir -p dist/pc-bios
+          test -f dist/y2kbox-tools.iso
           cp build/y2kbox.exe dist/y2kbox.exe
           cp pc-bios/*.bin pc-bios/*.rom dist/pc-bios/
           cp -r pc-bios/keymaps dist/pc-bios/keymaps

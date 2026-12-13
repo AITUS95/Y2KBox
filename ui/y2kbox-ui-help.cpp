@@ -95,6 +95,8 @@ void y2kbox_ui_render_help_dialogs(bool &show_restart_warning,
                         SDL_OpenURL("https://packages.vmware.com/tools/frozen/windows/winPreVista.iso");
                     }
                     ImGui::TextWrapped("Tip: choose Custom setup and deselect everything except the SVGA Driver to avoid installing unnecessary VMware background services.");
+                    ImGui::Spacing();
+                    ImGui::TextWrapped("6. (Recommended for 3D games) Install the Y2KBox Guest Tools GPU compatibility helper once: open Settings > Display, click Insert Y2KBox Guest Tools Disc, and run Y2KBoxTools.exe inside Windows XP. This lets games with strict video-card whitelists recognize hardware 3D acceleration automatically while keeping the VMware SVGA II driver intact. You can switch GPU profiles at any time under Settings > Display.");
                     ImGui::EndChild();
                     ImGui::EndTabItem();
                 }

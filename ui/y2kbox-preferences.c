@@ -520,3 +520,68 @@ bool y2kbox_preferences_set_start_fullscreen(bool enabled)
     g_free(filename);
     return success;
 }
+
+int y2kbox_preferences_get_gpu_identity(void)
+{
+    char *filename = y2kbox_preferences_filename();
+    GKeyFile *key_file;
+    int profile = Y2KBOX_GPU_IDENTITY_NVIDIA_6800GT;
+
+    if (!filename) {
+        return profile;
+    }
+    key_file = g_key_file_new();
+    if (g_key_file_load_from_file(key_file, filename, G_KEY_FILE_NONE, NULL) &&
+        g_key_file_has_key(key_file, "Display", "GPUIdentity", NULL)) {
+        profile = g_key_file_get_integer(key_file, "Display",
+                                         "GPUIdentity", NULL);
+    }
+    g_key_file_unref(key_file);
+    g_free(filename);
+
+    if (profile < Y2KBOX_GPU_IDENTITY_NVIDIA_6800GT ||
+        profile > Y2KBOX_GPU_IDENTITY_NATIVE) {
+        profile = Y2KBOX_GPU_IDENTITY_NVIDIA_6800GT;
+    }
+    return profile;
+}
+
+bool y2kbox_preferences_set_gpu_identity(int profile)
+{
+    char *filename;
+    GKeyFile *key_file;
+    char *data;
+    gsize length;
+    bool success;
+
+    if (profile < Y2KBOX_GPU_IDENTITY_NVIDIA_6800GT ||
+        profile > Y2KBOX_GPU_IDENTITY_NATIVE) {
+        return false;
+    }
+    filename = y2kbox_preferences_filename();
+    if (!filename) {
+        return false;
+    }
+    key_file = g_key_file_new();
+    g_key_file_load_from_file(key_file, filename, G_KEY_FILE_KEEP_COMMENTS, NULL);
+    g_key_file_set_integer(key_file, "Display", "GPUIdentity", profile);
+    data = g_key_file_to_data(key_file, &length, NULL);
+    success = data && g_file_set_contents(filename, data, length, NULL);
+    g_free(data);
+    g_key_file_unref(key_file);
+    g_free(filename);
+    return success;
+}
+
+const char *y2kbox_preferences_gpu_identity_key(int profile)
+{
+    switch (profile) {
+    case Y2KBOX_GPU_IDENTITY_ATI_X1300:
+        return "ati-x1300";
+    case Y2KBOX_GPU_IDENTITY_NATIVE:
+        return "native";
+    case Y2KBOX_GPU_IDENTITY_NVIDIA_6800GT:
+    default:
+        return "nvidia-6800gt";
+    }
+}
