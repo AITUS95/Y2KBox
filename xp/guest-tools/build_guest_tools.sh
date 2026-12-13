@@ -101,10 +101,9 @@ Optional Direct3D 8/9 frame-time telemetry (off by default, 0% overhead off):
   to y2kbox-log-*.log.gz, for example:
   y2kbox-telem api=d3d8 pid=1234 exe=hd2.exe vp=hw ms=5000 frames=300
   frame_kc=16000 max_kc=40000 sub_kc=3000 present_kc=900 lock_kc=0 locks=0 draws=450
-- Each hooked CreateDevice also appends y2kbox-telem-init and its RPC reply to
-  C:\y2kbox_telem_debug.txt. Start capture before launching the game to capture
-  the one-shot init RPC; it is not replayed for later captures. hooks=partial
-  means at least one device vtable slot could not be hooked.
+- Each hooked CreateDevice sends a one-shot y2kbox-telem-init RPC. Start capture
+  before launching the game to capture it; it is not replayed later.
+  hooks=partial means at least one device vtable slot could not be hooked.
 - Values are per-frame averages in kilocycles of RDTSC: frame = Present to
   Present, sub = D3D draw/state/Present call time (present is the Present part),
   lock = Lock/LockRect stalls on D3DPOOL_DEFAULT, render-target and dynamic

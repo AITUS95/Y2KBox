@@ -93,10 +93,13 @@ static HRESULT WINAPI hook_D3D9_GetAdapterIdentifier(
         if (y2kbox_d3d9_trace_enabled()) {
             char buf[256];
             snprintf(buf, sizeof(buf),
-                     "GetAdapterIdentifier(ad=%u flg=0x%lX) -> %04lX:%04lX %s (%s)",
+                     "GetAdapterIdentifier(ad=%u flg=0x%lX) -> %04lX:%04lX ",
                      adapter, (unsigned long)flags,
-                     (unsigned long)ident->VendorId, (unsigned long)ident->DeviceId,
-                     ident->Description, ident->Driver);
+                     (unsigned long)ident->VendorId, (unsigned long)ident->DeviceId);
+            y2kbox_append_str(buf, sizeof(buf), ident->Description);
+            y2kbox_append_str(buf, sizeof(buf), " (");
+            y2kbox_append_str(buf, sizeof(buf), ident->Driver);
+            y2kbox_append_str(buf, sizeof(buf), ")");
             y2kbox_d3d9_trace_write(buf);
         }
     }
