@@ -9,6 +9,8 @@
 #define Y2K_D3DDEVTYPE_HAL                       1u
 #define Y2K_D3DFMT_X8R8G8B8                      22u
 #define Y2K_D3DFMT_D24S8                         75u
+#define Y2K_D3DRTYPE_SURFACE                     1u
+#define Y2K_D3DUSAGE_RT_POSTPIXEL_BLEND          0x00080001u
 #define Y2K_D3DSWAPEFFECT_DISCARD                1u
 #define Y2K_D3DCREATE_HARDWARE_VERTEXPROCESSING  0x00000040u
 
@@ -21,6 +23,8 @@ typedef HRESULT (WINAPI *PFN_D3D9_GetDisplayMode)(
     void *, UINT, Y2K_D3DDISPLAYMODE *);
 typedef HRESULT (WINAPI *PFN_D3D9_CheckDevType)(
     void *, UINT, UINT, UINT, UINT, BOOL);
+typedef HRESULT (WINAPI *PFN_D3D9_CheckDevFmt)(
+    void *, UINT, UINT, UINT, DWORD, UINT, UINT);
 typedef HRESULT (WINAPI *PFN_D3D9_CreateDevice)(
     void *, UINT, UINT, HWND, DWORD, Y2K_D3DPRESENT_PARAMETERS *, void **);
 
@@ -74,6 +78,7 @@ void y2kbox_probe_d3d9_identity(char *out, size_t cap)
     PFN_D3D9_GetModeCount pGetModeCount;
     PFN_D3D9_GetDisplayMode pGetDisplayMode;
     PFN_D3D9_CheckDevType pCheckDevType;
+    PFN_D3D9_CheckDevFmt pCheckDevFmt;
     PFN_IUnknown_Release pRelease;
     Y2K_D3DADAPTER_IDENTIFIER9 id;
     Y2K_D3DDISPLAYMODE dm;
@@ -82,6 +87,7 @@ void y2kbox_probe_d3d9_identity(char *out, size_t cap)
     HRESULT hr_dm;
     HRESULT hr_chk_win;
     HRESULT hr_chk_fs;
+    HRESULT hr_rt_blend;
     HRESULT hr_dev;
 
     if (!hD3D9) {
@@ -108,6 +114,7 @@ void y2kbox_probe_d3d9_identity(char *out, size_t cap)
     pGetModeCount = (PFN_D3D9_GetModeCount)vtable[6];
     pGetDisplayMode = (PFN_D3D9_GetDisplayMode)vtable[8];
     pCheckDevType = (PFN_D3D9_CheckDevType)vtable[9];
+    pCheckDevFmt = (PFN_D3D9_CheckDevFmt)vtable[10];
 
     memset(&id, 0, sizeof(id));
     memset(&dm, 0, sizeof(dm));
@@ -118,6 +125,10 @@ void y2kbox_probe_d3d9_identity(char *out, size_t cap)
                                Y2K_D3DFMT_X8R8G8B8, Y2K_D3DFMT_X8R8G8B8, TRUE);
     hr_chk_fs = pCheckDevType(d3d9, 0, Y2K_D3DDEVTYPE_HAL,
                               Y2K_D3DFMT_X8R8G8B8, Y2K_D3DFMT_X8R8G8B8, FALSE);
+    hr_rt_blend = pCheckDevFmt(d3d9, 0, Y2K_D3DDEVTYPE_HAL,
+                               Y2K_D3DFMT_X8R8G8B8,
+                               Y2K_D3DUSAGE_RT_POSTPIXEL_BLEND,
+                               Y2K_D3DRTYPE_SURFACE, Y2K_D3DFMT_X8R8G8B8);
     hr_dev = test_d3d9_hal_create_device(d3d9, vtable);
 
     pRelease(d3d9);
@@ -138,7 +149,7 @@ void y2kbox_probe_d3d9_identity(char *out, size_t cap)
              "  Version     : %u.%u.%u.%u\r\n"
              "  DesktopMode : %ux%u @ %uHz (fmt %u, hr 0x%08lX)\r\n"
              "  X8R8G8B8Cnt : %u modes\r\n"
-             "  HAL Check   : Win=0x%08lX FS=0x%08lX\r\n"
+             "  HAL Check   : Win=0x%08lX FS=0x%08lX RTBlend=0x%08lX\r\n"
              "  CreateDev   : %s (0x%08lX)",
              id.Description,
              id.DeviceName,
@@ -154,5 +165,6 @@ void y2kbox_probe_d3d9_identity(char *out, size_t cap)
              dm.Width, dm.Height, dm.RefreshRate, dm.Format, (unsigned long)hr_dm,
              mode_count,
              (unsigned long)hr_chk_win, (unsigned long)hr_chk_fs,
+             (unsigned long)hr_rt_blend,
              SUCCEEDED(hr_dev) ? "OK" : "FAILED", (unsigned long)hr_dev);
 }

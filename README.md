@@ -175,6 +175,15 @@ The hotkey enables the relevant VMVGA, VMPort GuestRPC, vdagent, and performance
 
 **CDVD-ATAPI tracing** is independent of Detailed capture. Select **CDVD-ATAPI** in Settings → System, or launch with `-y2kboxdebugmode cdvd-atapi`. Its internal diagnostic value is `3`. Tracing starts with the VM's first boot and continues until Y2KBox exits. It writes `atapi.log` beside the Y2KBox executable. It does not use Ctrl+Alt+L and does not create a timed capture.
 
+**Guest CD-ROM differential probes (`cdcmp` / `cdcmp2`):** For Windows XP disc-check or CD copy-protection issues, Y2KBox includes prebuilt 32-bit guest probes in [`tools/cdcmp`](tools/cdcmp/cdcmp.c) and [`tools/cdcmp2`](tools/cdcmp2/README.md) (`cdcmp.exe` and `cdcmp2.exe`). Mount the same disc image in Y2KBox and a reference virtual drive, run `cdcmp2.exe D: E: > out2.txt` inside Windows XP, and attach `out2.txt` with each drive's role identified. See [`tools/cdcmp2/README.md`](tools/cdcmp2/README.md) and the [T20a CD copy-protection diagnostic guide](docs/T20A_CD_COPY_PROTECTION_DIAGNOSTICS.md) for full instructions.
+
+**Guest Direct3D 9 startup tracing (Y2KBox Guest Tools):** When a Windows XP game fails during Direct3D 9 adapter detection, capability checks, or device creation (for example, refusing to detect a DirectX 9.0c adapter), `y2kbox_gpu.dll` includes a silent, opt-in startup tracer. It stays completely inactive (zero hooks and zero disk I/O) unless `C:\y2kbox_d3d9_trace.txt` exists inside Windows XP:
+
+1. Install or update Y2KBox Guest Tools via `Y2KBoxTools.exe` (mounted from **Settings → Display → Insert Y2KBox Guest Tools Disc**).
+2. In Windows XP Command Prompt, create the empty trigger file: `type nul > C:\y2kbox_d3d9_trace.txt`
+3. Launch the game once until the error appears. `y2kbox_gpu.dll` appends the game's `Direct3DCreate9`, `GetAdapterIdentifier`, `GetDeviceCaps`, `CheckDeviceType`, failed `CheckDeviceFormat`, `CheckDeviceMultiSampleType`, `CheckDepthStencilMatch`, and `CreateDevice` calls (with parameters and `HRESULT` codes) to `C:\y2kbox_d3d9_trace.txt`.
+4. Attach `C:\y2kbox_d3d9_trace.txt` to your issue report, then delete `C:\y2kbox_d3d9_trace.txt` inside Windows XP to turn tracing back off.
+
 **Advanced graphics diagnostics:** Developers investigating VMware SVGA graphics issues can optionally enable `VMVGA_TRACE_DEEP_GB_UPDATE` at compile time to capture detailed successful GB-UPDATE operations. This trace is **disabled by default** because it can generate substantial logging volume. It is intended for targeted graphics investigations, not ordinary tester logging; the regular Detailed capture hotkey does not require it.
 
 ### Which version of QEMU is Y2KBox based on?
