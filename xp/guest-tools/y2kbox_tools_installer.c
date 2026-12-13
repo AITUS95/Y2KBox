@@ -5,11 +5,12 @@
  * y2kbox_gpu.dll into %SystemRoot%\System32 and registers it cleanly in
  * HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows\AppInit_DLLs.
  *
- * Also includes a live D3D9 adapter probe (spawned in a fresh child process)
- * so users immediately verify the GPU identity reported to XP games.
+ * Also includes a live D3D9 adapter & HAL CreateDevice probe (spawned in a
+ * fresh child process) so users immediately verify the GPU identity and
+ * hardware Direct3D 9 initialization seen by XP games.
  */
 
-#include "y2kbox_gpu_common.h"
+#include "y2kbox_d3d9_probe.h"
 #include <stdio.h>
 
 #define APPINIT_REG_KEY   "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows"
@@ -21,25 +22,6 @@
 #define IDC_BTN_UNINSTALL 103
 #define IDC_BTN_TEST      104
 #define IDC_BTN_CLOSE     105
-
-#pragma pack(push, 4)
-typedef struct {
-    char Driver[512];
-    char Description[512];
-    char DeviceName[32];
-    LARGE_INTEGER DriverVersion;
-    DWORD VendorId;
-    DWORD DeviceId;
-    DWORD SubSysId;
-    DWORD Revision;
-    GUID DeviceIdentifier;
-    DWORD WHQLLevel;
-} ProbeD3D9Ident;
-#pragma pack(pop)
-
-typedef void *(WINAPI *PFN_D3DCreate9)(UINT);
-typedef ULONG (WINAPI *PFN_IUnknown_Release)(void *);
-typedef HRESULT (WINAPI *PFN_D3D9_GetIdent)(void *, UINT, DWORD, ProbeD3D9Ident *);
 
 static HWND g_status_edit = NULL;
 
@@ -54,7 +36,7 @@ static void get_system32_dll_path(char *out, size_t cap)
         out[len++] = '\\';
         out[len] = '\0';
     }
-    strncat(out, SHIM_DLL_NAME, cap - len - 1);
+    y2kbox_append_str(out, cap, SHIM_DLL_NAME);
 }
 
 static void get_local_dll_path(char *out, size_t cap)
@@ -71,7 +53,7 @@ static void get_local_dll_path(char *out, size_t cap)
     } else {
         out[0] = '\0';
     }
-    strncat(out, SHIM_DLL_NAME, cap - strlen(out) - 1);
+    y2kbox_append_str(out, cap, SHIM_DLL_NAME);
 }
 
 static int read_appinit_value(char *out, size_t cap)
@@ -99,7 +81,7 @@ static int read_appinit_value(char *out, size_t cap)
 static int appinit_contains_token(const char *list, const char *token)
 {
     const char *p = list;
-    size_t tok_len = strlen(token);
+    size_t tok_len = y2kbox_strnlen(token, 260);
     while (*p) {
         while (*p == ' ' || *p == ',' || *p == '\t') {
             p++;
@@ -114,14 +96,11 @@ static int appinit_contains_token(const char *list, const char *token)
                 p++;
             }
             len = (size_t)(p - start);
-            if (len == tok_len) {
+            if (len == tok_len && len < 64) {
                 char buf[64];
-                if (len < sizeof(buf)) {
-                    memcpy(buf, start, len);
-                    buf[len] = '\0';
-                    if (y2kbox_stricmp_ascii(buf, token) == 0) {
-                        return 1;
-                    }
+                y2kbox_copy_nstr(buf, sizeof(buf), start, len);
+                if (y2kbox_stricmp_ascii(buf, token) == 0) {
+                    return 1;
                 }
             }
         }
@@ -136,6 +115,7 @@ static int update_appinit_registration(int enable, char *err_buf, size_t err_cap
     const char *p;
     HKEY key = NULL;
     LONG rc;
+    size_t updated_len;
 
     read_appinit_value(current, sizeof(current));
     updated[0] = '\0';
@@ -158,22 +138,21 @@ static int update_appinit_registration(int enable, char *err_buf, size_t err_cap
         len = (size_t)(p - start);
         if (len > 0 && len < 260) {
             char tok[260];
-            memcpy(tok, start, len);
-            tok[len] = '\0';
+            y2kbox_copy_nstr(tok, sizeof(tok), start, len);
             if (y2kbox_stricmp_ascii(tok, SHIM_DLL_NAME) != 0) {
                 if (updated[0] != '\0') {
-                    strncat(updated, " ", sizeof(updated) - strlen(updated) - 1);
+                    y2kbox_append_str(updated, sizeof(updated), " ");
                 }
-                strncat(updated, tok, sizeof(updated) - strlen(updated) - 1);
+                y2kbox_append_str(updated, sizeof(updated), tok);
             }
         }
     }
 
     if (enable) {
         if (updated[0] != '\0') {
-            strncat(updated, " ", sizeof(updated) - strlen(updated) - 1);
+            y2kbox_append_str(updated, sizeof(updated), " ");
         }
-        strncat(updated, SHIM_DLL_NAME, sizeof(updated) - strlen(updated) - 1);
+        y2kbox_append_str(updated, sizeof(updated), SHIM_DLL_NAME);
     }
 
     rc = RegOpenKeyExA(HKEY_LOCAL_MACHINE, APPINIT_REG_KEY, 0, KEY_SET_VALUE, &key);
@@ -184,8 +163,9 @@ static int update_appinit_registration(int enable, char *err_buf, size_t err_cap
         return 0;
     }
 
+    updated_len = y2kbox_strnlen(updated, sizeof(updated));
     rc = RegSetValueExA(key, APPINIT_REG_VALUE, 0, REG_SZ,
-                        (const BYTE *)updated, (DWORD)(strlen(updated) + 1));
+                        (const BYTE *)updated, (DWORD)(updated_len + 1));
     RegCloseKey(key);
     if (rc != ERROR_SUCCESS) {
         snprintf(err_buf, err_cap,
@@ -276,67 +256,6 @@ static int do_uninstall(char *msg, size_t msg_cap)
     return 1;
 }
 
-static void probe_d3d9_identity(char *out, size_t cap)
-{
-    HMODULE hD3D9 = LoadLibraryA("d3d9.dll");
-    PFN_D3DCreate9 pCreate;
-    void *d3d9;
-    void **vtable;
-    PFN_D3D9_GetIdent pGetIdent;
-    PFN_IUnknown_Release pRelease;
-    ProbeD3D9Ident id;
-    HRESULT hr;
-
-    if (!hD3D9) {
-        snprintf(out, cap, "Direct3D 9 (d3d9.dll) is not installed on this system.");
-        return;
-    }
-    pCreate = (PFN_D3DCreate9)(void *)GetProcAddress(hD3D9, "Direct3DCreate9");
-    if (!pCreate) {
-        FreeLibrary(hD3D9);
-        snprintf(out, cap, "Direct3DCreate9 export not found in d3d9.dll.");
-        return;
-    }
-
-    d3d9 = pCreate(32 /* D3D_SDK_VERSION */);
-    if (!d3d9) {
-        FreeLibrary(hD3D9);
-        snprintf(out, cap, "Direct3DCreate9 returned NULL.");
-        return;
-    }
-
-    vtable = *(void ***)d3d9;
-    pRelease = (PFN_IUnknown_Release)vtable[2];
-    pGetIdent = (PFN_D3D9_GetIdent)vtable[5];
-    memset(&id, 0, sizeof(id));
-    hr = pGetIdent(d3d9, 0, 0, &id);
-    pRelease(d3d9);
-    FreeLibrary(hD3D9);
-
-    if (FAILED(hr)) {
-        snprintf(out, cap, "IDirect3D9::GetAdapterIdentifier failed (0x%08lX).",
-                 (unsigned long)hr);
-        return;
-    }
-
-    snprintf(out, cap,
-             "D3D9 Adapter 0 Identity (as seen by games):\r\n"
-             "  Description : %s\r\n"
-             "  Vendor:Dev  : %04lX:%04lX (SubSys %08lX, Rev %02lX)\r\n"
-             "  Driver      : %s\r\n"
-             "  Version     : %u.%u.%u.%u",
-             id.Description,
-             (unsigned long)id.VendorId,
-             (unsigned long)id.DeviceId,
-             (unsigned long)id.SubSysId,
-             (unsigned long)id.Revision,
-             id.Driver,
-             (unsigned)((id.DriverVersion.HighPart >> 16) & 0xFFFF),
-             (unsigned)(id.DriverVersion.HighPart & 0xFFFF),
-             (unsigned)((id.DriverVersion.LowPart >> 16) & 0xFFFF),
-             (unsigned)(id.DriverVersion.LowPart & 0xFFFF));
-}
-
 static void run_child_probe_dialog(HWND owner)
 {
     char exe[MAX_PATH];
@@ -357,8 +276,8 @@ static void run_child_probe_dialog(HWND owner)
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     } else {
-        char buf[512];
-        probe_d3d9_identity(buf, sizeof(buf));
+        char buf[1024];
+        y2kbox_probe_d3d9_identity(buf, sizeof(buf));
         MessageBoxA(owner, buf, "Y2KBox D3D9 Identity Probe", MB_OK | MB_ICONINFORMATION);
     }
 }
@@ -491,9 +410,9 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR cmdline, int show)
     (void)hprev;
 
     if (cmdline && cmdline[0]) {
-        char result[512];
+        char result[1024];
         if (y2kbox_contains_ci_ascii(cmdline, "/probe-gui")) {
-            probe_d3d9_identity(result, sizeof(result));
+            y2kbox_probe_d3d9_identity(result, sizeof(result));
             MessageBoxA(NULL, result, "Y2KBox D3D9 Identity Probe",
                         MB_OK | MB_ICONINFORMATION);
             return 0;

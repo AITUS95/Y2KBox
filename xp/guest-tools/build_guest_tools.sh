@@ -27,6 +27,8 @@ echo "[guest-tools] Compiling y2kbox_gpu.dll with $CC..."
     -Wl,--subsystem,windows:5.01 \
     -o "$OUT_DIR/y2kbox_gpu.dll" \
     "$SCRIPT_DIR/y2kbox_gpu.c" \
+    "$SCRIPT_DIR/y2kbox_gpu_patch.c" \
+    "$SCRIPT_DIR/y2kbox_vmport_client.c" \
     -lkernel32 -luser32
 
 echo "[guest-tools] Compiling Y2KBoxTools.exe with $CC..."
@@ -35,6 +37,8 @@ echo "[guest-tools] Compiling Y2KBoxTools.exe with $CC..."
     -Wl,--subsystem,windows:5.01 \
     -o "$OUT_DIR/Y2KBoxTools.exe" \
     "$SCRIPT_DIR/y2kbox_tools_installer.c" \
+    "$SCRIPT_DIR/y2kbox_d3d9_probe.c" \
+    "$SCRIPT_DIR/y2kbox_vmport_client.c" \
     -lkernel32 -luser32 -lgdi32 -ladvapi32
 
 if command -v "$OBJDUMP" >/dev/null 2>&1; then
@@ -75,10 +79,10 @@ What this does:
   Protection).
 - Reports the GPU identity selected in Y2KBox (Settings > Display) to
   Direct3D 9, Direct3D 8, DirectDraw 7, and EnumDisplayDevices callers so
-  XP-era games with strict GPU whitelists (The Sims 2, SimCity 4, Oblivion,
-  etc.) automatically enable full hardware 3D acceleration.
+  XP-era games with strict GPU whitelists automatically enable full hardware
+  3D acceleration.
 
-To switch GPU profiles (NVIDIA GeForce 6800 GT / ATI Radeon X800 XT / Native):
+To switch GPU profiles (NVIDIA GeForce 6800 GT / ATI Radeon X1300 / Native):
 - Open Settings > Display in Y2KBox and pick a profile.
 - Launch your game again (no Windows XP reboot required).
 

@@ -576,8 +576,8 @@ bool y2kbox_preferences_set_gpu_identity(int profile)
 const char *y2kbox_preferences_gpu_identity_key(int profile)
 {
     switch (profile) {
-    case Y2KBOX_GPU_IDENTITY_ATI_X800XT:
-        return "ati-x800xt";
+    case Y2KBOX_GPU_IDENTITY_ATI_X1300:
+        return "ati-x1300";
     case Y2KBOX_GPU_IDENTITY_NATIVE:
         return "native";
     case Y2KBOX_GPU_IDENTITY_NVIDIA_6800GT:

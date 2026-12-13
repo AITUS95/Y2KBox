@@ -1,6 +1,7 @@
 /*
- * Shared GPU compatibility profile definitions and Ring-3 VMPort GuestRPC
- * client for Y2KBox Windows XP Guest Tools.
+ * Shared GPU compatibility profile definitions, Direct3D/DirectDraw ABI
+ * layouts, bounded string helpers, and Ring-3 VMPort GuestRPC client for
+ * Y2KBox Windows XP Guest Tools.
  *
  * Targets 32-bit Windows XP (i686) with zero non-inbox runtime dependencies.
  */
@@ -22,10 +23,44 @@
 #define Y2KBOX_VMWARE_VENDOR_ID 0x15ADu
 #define Y2KBOX_VMWARE_DEVICE_ID 0x0405u
 
+/* --- Minimal D3D9 / D3D8 / DDraw7 ABI layouts (32-bit x86, pack(4)) --- */
+
+#pragma pack(push, 4)
+typedef struct {
+    char Driver[512];
+    char Description[512];
+    char DeviceName[32];
+    LARGE_INTEGER DriverVersion;
+    DWORD VendorId;
+    DWORD DeviceId;
+    DWORD SubSysId;
+    DWORD Revision;
+    GUID DeviceIdentifier;
+    DWORD WHQLLevel;
+} Y2K_D3DADAPTER_IDENTIFIER9;
+
+typedef struct {
+    char Driver[512];
+    char Description[512];
+    LARGE_INTEGER DriverVersion;
+    DWORD VendorId;
+    DWORD DeviceId;
+    DWORD SubSysId;
+    DWORD Revision;
+    GUID DeviceIdentifier;
+    DWORD WHQLLevel;
+} Y2K_D3DADAPTER_IDENTIFIER8;
+#pragma pack(pop)
+
+typedef Y2K_D3DADAPTER_IDENTIFIER8 Y2K_DDDEVICEIDENTIFIER2;
+
+typedef char y2k_check_d3d9_size[(sizeof(Y2K_D3DADAPTER_IDENTIFIER9) == 1100) ? 1 : -1];
+typedef char y2k_check_d3d8_size[(sizeof(Y2K_D3DADAPTER_IDENTIFIER8) == 1068) ? 1 : -1];
+
 typedef enum {
     Y2KBOX_PROFILE_NATIVE = 0,
     Y2KBOX_PROFILE_NVIDIA_6800GT = 1,
-    Y2KBOX_PROFILE_ATI_X800XT = 2,
+    Y2KBOX_PROFILE_ATI_X1300 = 2,
 } Y2KBoxGpuProfileId;
 
 typedef struct {
@@ -55,15 +90,13 @@ static const Y2KBoxGpuProfile g_y2kbox_gpu_profiles[] = {
         0x040515ADu,
         0x00u,
         ((12u << 16) | 1u),
-        ((8u << 16) | 0u),
+        (8u << 16),
         { 0xD7B71B4Du, 0x4745u, 0x11CFu, { 0x1D, 0x76, 0x0D, 0x24, 0xAE, 0xC2, 0xC1, 0x35 } }
     },
     {
         /*
-         * NVIDIA GeForce 6800 GT (NV40, SM 3.0) with ForceWare 66.93
-         * (6.14.10.6693). Recognized as a high-tier SM 3.0 hardware card
-         * across 2003-2008 XP games (e.g. The Sims 2 Video Cards.sgr 0x0045,
-         * passing driverBuild > 6176 without NV3x shader-disable workarounds).
+         * NVIDIA GeForce 6800 GT (NV40, D3D9.0c / SM 3.0) with ForceWare 66.93
+         * (6.14.10.6693).
          */
         Y2KBOX_PROFILE_NVIDIA_6800GT,
         "nvidia-6800gt",
@@ -80,32 +113,102 @@ static const Y2KBoxGpuProfile g_y2kbox_gpu_profiles[] = {
     },
     {
         /*
-         * ATI Radeon X800 XT (R420) with Catalyst 5.2 (6.14.10.6517).
+         * ATI Radeon X1300 (RV515, D3D9.0c / SM 3.0) with Catalyst 6.5
+         * (6.14.10.6614), matching VMware SVGA II's Shader Model 3.0 caps.
          */
-        Y2KBOX_PROFILE_ATI_X800XT,
-        "ati-x800xt",
-        "RADEON X800 XT",
+        Y2KBOX_PROFILE_ATI_X1300,
+        "ati-x1300",
+        "Radeon X1300 Series",
         "ati2dvag.dll",
-        "PCI\\VEN_1002&DEV_4A4B&SUBSYS_4A4B1002&REV_00",
+        "PCI\\VEN_1002&DEV_7146&SUBSYS_71461002&REV_00",
         0x1002u,
-        0x4A4Bu,
-        0x4A4B1002u,
+        0x7146u,
+        0x71461002u,
         0x00u,
         ((6u << 16) | 14u),
-        ((10u << 16) | 6517u),
-        { 0xD7B71EE2u, 0x090Bu, 0x11CFu, { 0x59, 0x62, 0x0D, 0x24, 0xA1, 0xC2, 0xCB, 0x35 } }
+        ((10u << 16) | 6614u),
+        { 0xD7B71EE2u, 0x3206u, 0x11CFu, { 0x59, 0x62, 0x0D, 0x24, 0xA1, 0xC2, 0xCB, 0x35 } }
     }
 };
 
-static inline const Y2KBoxGpuProfile *y2kbox_profile_by_id(Y2KBoxGpuProfileId id)
+/* --- Bounded ASCII & UTF-16 helpers (CWE-120 / CWE-126 safe) --- */
+
+static inline size_t y2kbox_strnlen(const char *s, size_t max_len)
 {
-    size_t i;
-    for (i = 0; i < sizeof(g_y2kbox_gpu_profiles) / sizeof(g_y2kbox_gpu_profiles[0]); i++) {
-        if (g_y2kbox_gpu_profiles[i].id == id) {
-            return &g_y2kbox_gpu_profiles[i];
+    size_t n = 0;
+    if (!s) {
+        return 0;
+    }
+    while (n < max_len && s[n] != '\0') {
+        n++;
+    }
+    return n;
+}
+
+static inline void y2kbox_copy_str(char *dst, size_t dst_cap, const char *src)
+{
+    size_t i = 0;
+    if (!dst || dst_cap == 0) {
+        return;
+    }
+    if (src) {
+        while (i + 1 < dst_cap && src[i] != '\0') {
+            dst[i] = src[i];
+            i++;
         }
     }
-    return &g_y2kbox_gpu_profiles[0];
+    dst[i] = '\0';
+}
+
+static inline void y2kbox_copy_nstr(char *dst, size_t dst_cap,
+                                    const char *src, size_t count)
+{
+    size_t i = 0;
+    if (!dst || dst_cap == 0) {
+        return;
+    }
+    if (src) {
+        size_t limit = (count < dst_cap - 1) ? count : (dst_cap - 1);
+        while (i < limit && src[i] != '\0') {
+            dst[i] = src[i];
+            i++;
+        }
+    }
+    dst[i] = '\0';
+}
+
+static inline void y2kbox_append_str(char *dst, size_t dst_cap, const char *src)
+{
+    size_t used;
+    size_t i = 0;
+    if (!dst || dst_cap == 0 || !src) {
+        return;
+    }
+    used = y2kbox_strnlen(dst, dst_cap);
+    if (used >= dst_cap - 1) {
+        dst[dst_cap - 1] = '\0';
+        return;
+    }
+    while (used + i + 1 < dst_cap && src[i] != '\0') {
+        dst[used + i] = src[i];
+        i++;
+    }
+    dst[used + i] = '\0';
+}
+
+static inline void y2kbox_copy_wstr_ascii(WCHAR *dst, size_t dst_cap, const char *src)
+{
+    size_t i = 0;
+    if (!dst || dst_cap == 0) {
+        return;
+    }
+    if (src) {
+        while (i + 1 < dst_cap && src[i] != '\0') {
+            dst[i] = (WCHAR)(unsigned char)src[i];
+            i++;
+        }
+    }
+    dst[i] = L'\0';
 }
 
 static inline int y2kbox_ascii_tolower(int c)
@@ -140,7 +243,7 @@ static inline int y2kbox_contains_ci_ascii(const char *haystack, const char *nee
     if (!haystack || !needle || !needle[0]) {
         return 0;
     }
-    nlen = strlen(needle);
+    nlen = y2kbox_strnlen(needle, 256);
     for (; *haystack; haystack++) {
         size_t i = 0;
         while (i < nlen && haystack[i] &&
@@ -155,241 +258,89 @@ static inline int y2kbox_contains_ci_ascii(const char *haystack, const char *nee
     return 0;
 }
 
+static inline const Y2KBoxGpuProfile *y2kbox_profile_by_id(Y2KBoxGpuProfileId id)
+{
+    size_t i;
+    for (i = 0; i < sizeof(g_y2kbox_gpu_profiles) / sizeof(g_y2kbox_gpu_profiles[0]); i++) {
+        if (g_y2kbox_gpu_profiles[i].id == id) {
+            return &g_y2kbox_gpu_profiles[i];
+        }
+    }
+    return &g_y2kbox_gpu_profiles[0];
+}
+
 static inline Y2KBoxGpuProfileId y2kbox_parse_profile_key(const char *key)
 {
+    size_t i;
     if (!key) {
         return Y2KBOX_PROFILE_NVIDIA_6800GT;
     }
-    if (y2kbox_stricmp_ascii(key, "native") == 0) {
-        return Y2KBOX_PROFILE_NATIVE;
-    }
     if (y2kbox_stricmp_ascii(key, "ati-x800xt") == 0) {
-        return Y2KBOX_PROFILE_ATI_X800XT;
+        return Y2KBOX_PROFILE_ATI_X1300;
     }
-    if (y2kbox_stricmp_ascii(key, "nvidia-6800gt") == 0) {
-        return Y2KBOX_PROFILE_NVIDIA_6800GT;
+    for (i = 0; i < sizeof(g_y2kbox_gpu_profiles) / sizeof(g_y2kbox_gpu_profiles[0]); i++) {
+        if (y2kbox_stricmp_ascii(key, g_y2kbox_gpu_profiles[i].key) == 0) {
+            return g_y2kbox_gpu_profiles[i].id;
+        }
     }
     return Y2KBOX_PROFILE_NVIDIA_6800GT;
 }
 
-/* --- Ring-3 VMPort GuestRPC client (matches hw/i386/vmport.c) --- */
-
-#define Y2KBOX_VMPORT_MAGIC               0x564D5868u
-#define Y2KBOX_VMPORT_PORT                0x5658u
-#define Y2KBOX_VMPORT_CMD_MESSAGE         30u
-#define Y2KBOX_VMPORT_RPCI_PROTOCOL       0x49435052u
-#define Y2KBOX_VMPORT_RPCI_COOKIE_FLAG    0x80000000u
-
-#define Y2KBOX_RPCI_OPEN                  0u
-#define Y2KBOX_RPCI_SENDSIZE              1u
-#define Y2KBOX_RPCI_SENDPAYLOAD           2u
-#define Y2KBOX_RPCI_RECVSIZE              3u
-#define Y2KBOX_RPCI_RECVPAYLOAD           4u
-#define Y2KBOX_RPCI_RECVSTATUS            5u
-#define Y2KBOX_RPCI_CLOSE                 6u
-
-#define Y2KBOX_RPCI_SUCCESS               0x0001u
-#define Y2KBOX_RPCI_DORECV                0x0002u
-
-typedef struct {
-    DWORD eax;
-    DWORD ebx;
-    DWORD ecx;
-    DWORD edx;
-    DWORD esi;
-    DWORD edi;
-} Y2KBoxVmportRegs;
-
-static volatile LONG g_y2kbox_vmport_faulted = 0;
-
-static LONG WINAPI y2kbox_vmport_veh(EXCEPTION_POINTERS *ep)
+static inline void y2kbox_apply_profile_d3d9(Y2K_D3DADAPTER_IDENTIFIER9 *ident,
+                                             const Y2KBoxGpuProfile *prof)
 {
-    if (ep && ep->ExceptionRecord &&
-        ep->ExceptionRecord->ExceptionCode == EXCEPTION_PRIV_INSTRUCTION) {
-        const unsigned char *ip = (const unsigned char *)(uintptr_t)ep->ContextRecord->Eip;
-        if (ip && *ip == 0xEDu) { /* in eax, dx */
-            g_y2kbox_vmport_faulted = 1;
-            ep->ContextRecord->Eip += 1;
-            ep->ContextRecord->Eax = 0;
-            ep->ContextRecord->Ecx = 0;
-            return EXCEPTION_CONTINUE_EXECUTION;
-        }
+    y2kbox_copy_str(ident->Driver, sizeof(ident->Driver), prof->driver);
+    y2kbox_copy_str(ident->Description, sizeof(ident->Description), prof->description);
+    /* Preserve ident->DeviceName (e.g. \\.\DISPLAY1) verbatim. */
+    if (ident->DeviceName[0] == '\0') {
+        y2kbox_copy_str(ident->DeviceName, sizeof(ident->DeviceName), "\\\\.\\DISPLAY1");
     }
-    return EXCEPTION_CONTINUE_SEARCH;
+    ident->DriverVersion.HighPart = (LONG)prof->ver_high;
+    ident->DriverVersion.LowPart = prof->ver_low;
+    ident->VendorId = prof->vendor_id;
+    ident->DeviceId = prof->device_id;
+    ident->SubSysId = prof->subsys_id;
+    ident->Revision = prof->revision;
+    ident->DeviceIdentifier = prof->device_guid;
+    ident->WHQLLevel = 1;
 }
 
-static __attribute__((noinline)) int y2kbox_vmport_call(Y2KBoxVmportRegs *r)
+static inline void y2kbox_apply_profile_d3d8(Y2K_D3DADAPTER_IDENTIFIER8 *ident,
+                                             const Y2KBoxGpuProfile *prof)
 {
-    PVOID veh = AddVectoredExceptionHandler(1, y2kbox_vmport_veh);
-    DWORD dummy_eax;
-    g_y2kbox_vmport_faulted = 0;
-
-    __asm__ __volatile__ (
-        "pushl %%ebp\n\t"
-        "pushl %%ebx\n\t"
-        "pushl %%esi\n\t"
-        "pushl %%edi\n\t"
-        "movl  %%eax, %%ebp\n\t"
-        "movl   0(%%ebp), %%eax\n\t"
-        "movl   4(%%ebp), %%ebx\n\t"
-        "movl   8(%%ebp), %%ecx\n\t"
-        "movl  12(%%ebp), %%edx\n\t"
-        "movl  16(%%ebp), %%esi\n\t"
-        "movl  20(%%ebp), %%edi\n\t"
-        "in    %%dx, %%eax\n\t"
-        "movl  %%eax,  0(%%ebp)\n\t"
-        "movl  %%ebx,  4(%%ebp)\n\t"
-        "movl  %%ecx,  8(%%ebp)\n\t"
-        "movl  %%edx, 12(%%ebp)\n\t"
-        "movl  %%esi, 16(%%ebp)\n\t"
-        "movl  %%edi, 20(%%ebp)\n\t"
-        "popl  %%edi\n\t"
-        "popl  %%esi\n\t"
-        "popl  %%ebx\n\t"
-        "popl  %%ebp\n\t"
-        : "=a"(dummy_eax)
-        : "0"(r)
-        : "ecx", "edx", "memory"
-    );
-    (void)dummy_eax;
-
-    if (veh) {
-        RemoveVectoredExceptionHandler(veh);
-    }
-    return !g_y2kbox_vmport_faulted;
+    y2kbox_copy_str(ident->Driver, sizeof(ident->Driver), prof->driver);
+    y2kbox_copy_str(ident->Description, sizeof(ident->Description), prof->description);
+    ident->DriverVersion.HighPart = (LONG)prof->ver_high;
+    ident->DriverVersion.LowPart = prof->ver_low;
+    ident->VendorId = prof->vendor_id;
+    ident->DeviceId = prof->device_id;
+    ident->SubSysId = prof->subsys_id;
+    ident->Revision = prof->revision;
+    ident->DeviceIdentifier = prof->device_guid;
+    ident->WHQLLevel = 1;
 }
 
-/*
- * Sends a single VMware RPCI command over port 0x5658 and copies the reply
- * string into out_buf. Returns 1 on success, 0 if VMPort/RPCI is unavailable.
- */
-static inline int y2kbox_vmport_rpci(const char *cmd, char *out_buf, size_t out_cap)
+static inline void y2kbox_apply_profile_display_a(DISPLAY_DEVICEA *dd,
+                                                  const Y2KBoxGpuProfile *prof)
 {
-    Y2KBoxVmportRegs r;
-    DWORD channel_id;
-    DWORD cookie_lo;
-    DWORD cookie_hi;
-    DWORD cmd_len;
-    DWORD reply_len;
-    DWORD pos;
-    int ok = 0;
-
-    if (!cmd || !out_buf || out_cap < 2) {
-        return 0;
-    }
-    out_buf[0] = '\0';
-
-    /* 1. Open RPCI channel */
-    memset(&r, 0, sizeof(r));
-    r.eax = Y2KBOX_VMPORT_MAGIC;
-    r.ebx = Y2KBOX_VMPORT_RPCI_PROTOCOL | Y2KBOX_VMPORT_RPCI_COOKIE_FLAG;
-    r.ecx = (Y2KBOX_RPCI_OPEN << 16) | Y2KBOX_VMPORT_CMD_MESSAGE;
-    r.edx = Y2KBOX_VMPORT_PORT;
-    if (!y2kbox_vmport_call(&r) || (((r.ecx >> 16) & Y2KBOX_RPCI_SUCCESS) == 0)) {
-        return 0;
-    }
-
-    channel_id = (r.edx >> 16) & 0xFFFFu;
-    cookie_lo = r.edi & 0xFFFFu;
-    cookie_hi = r.esi & 0xFFFFu;
-
-    /* 2. Send request size */
-    cmd_len = (DWORD)strlen(cmd);
-    r.eax = Y2KBOX_VMPORT_MAGIC;
-    r.ebx = cmd_len;
-    r.ecx = (Y2KBOX_RPCI_SENDSIZE << 16) | Y2KBOX_VMPORT_CMD_MESSAGE;
-    r.edx = (channel_id << 16) | Y2KBOX_VMPORT_PORT;
-    r.esi = cookie_hi;
-    r.edi = cookie_lo;
-    if (!y2kbox_vmport_call(&r) || (((r.ecx >> 16) & Y2KBOX_RPCI_SUCCESS) == 0)) {
-        goto close_chan;
-    }
-
-    /* 3. Send request payload (4 bytes per call) */
-    for (pos = 0; pos < cmd_len; pos += 4) {
-        DWORD chunk = 0;
-        DWORD i;
-        for (i = 0; i < 4 && (pos + i) < cmd_len; i++) {
-            chunk |= ((DWORD)(unsigned char)cmd[pos + i]) << (i * 8);
-        }
-        r.eax = Y2KBOX_VMPORT_MAGIC;
-        r.ebx = chunk;
-        r.ecx = (Y2KBOX_RPCI_SENDPAYLOAD << 16) | Y2KBOX_VMPORT_CMD_MESSAGE;
-        r.edx = (channel_id << 16) | Y2KBOX_VMPORT_PORT;
-        r.esi = cookie_hi;
-        r.edi = cookie_lo;
-        if (!y2kbox_vmport_call(&r) || (((r.ecx >> 16) & Y2KBOX_RPCI_SUCCESS) == 0)) {
-            goto close_chan;
-        }
-    }
-
-    /* 4. Receive reply size */
-    r.eax = Y2KBOX_VMPORT_MAGIC;
-    r.ebx = 0;
-    r.ecx = (Y2KBOX_RPCI_RECVSIZE << 16) | Y2KBOX_VMPORT_CMD_MESSAGE;
-    r.edx = (channel_id << 16) | Y2KBOX_VMPORT_PORT;
-    r.esi = cookie_hi;
-    r.edi = cookie_lo;
-    if (!y2kbox_vmport_call(&r) ||
-        (((r.ecx >> 16) & (Y2KBOX_RPCI_SUCCESS | Y2KBOX_RPCI_DORECV)) !=
-         (Y2KBOX_RPCI_SUCCESS | Y2KBOX_RPCI_DORECV))) {
-        goto close_chan;
-    }
-    reply_len = r.ebx;
-
-    /* 5. Receive reply payload (4 bytes per call) */
-    for (pos = 0; pos < reply_len; pos += 4) {
-        DWORD i;
-        r.eax = Y2KBOX_VMPORT_MAGIC;
-        r.ebx = Y2KBOX_RPCI_SUCCESS;
-        r.ecx = (Y2KBOX_RPCI_RECVPAYLOAD << 16) | Y2KBOX_VMPORT_CMD_MESSAGE;
-        r.edx = (channel_id << 16) | Y2KBOX_VMPORT_PORT;
-        r.esi = cookie_hi;
-        r.edi = cookie_lo;
-        if (!y2kbox_vmport_call(&r) || (((r.ecx >> 16) & Y2KBOX_RPCI_SUCCESS) == 0)) {
-            goto close_chan;
-        }
-        for (i = 0; i < 4 && (pos + i) < reply_len; i++) {
-            if ((pos + i) + 1 < out_cap) {
-                out_buf[pos + i] = (char)((r.ebx >> (i * 8)) & 0xFFu);
-            }
-        }
-    }
-    out_buf[(reply_len < out_cap - 1) ? reply_len : (out_cap - 1)] = '\0';
-
-    /* 6. Acknowledge reply */
-    r.eax = Y2KBOX_VMPORT_MAGIC;
-    r.ebx = Y2KBOX_RPCI_SUCCESS;
-    r.ecx = (Y2KBOX_RPCI_RECVSTATUS << 16) | Y2KBOX_VMPORT_CMD_MESSAGE;
-    r.edx = (channel_id << 16) | Y2KBOX_VMPORT_PORT;
-    r.esi = cookie_hi;
-    r.edi = cookie_lo;
-    y2kbox_vmport_call(&r);
-    ok = 1;
-
-close_chan:
-    r.eax = Y2KBOX_VMPORT_MAGIC;
-    r.ebx = 0;
-    r.ecx = (Y2KBOX_RPCI_CLOSE << 16) | Y2KBOX_VMPORT_CMD_MESSAGE;
-    r.edx = (channel_id << 16) | Y2KBOX_VMPORT_PORT;
-    r.esi = cookie_hi;
-    r.edi = cookie_lo;
-    y2kbox_vmport_call(&r);
-    return ok;
+    y2kbox_copy_str(dd->DeviceString, sizeof(dd->DeviceString), prof->description);
+    y2kbox_copy_str(dd->DeviceID, sizeof(dd->DeviceID), prof->pnp_device_id);
 }
 
-static inline int y2kbox_query_host_gpu_profile(Y2KBoxGpuProfileId *out_id)
+static inline void y2kbox_apply_profile_display_w(DISPLAY_DEVICEW *dd,
+                                                  const Y2KBoxGpuProfile *prof)
 {
-    char reply[128];
-    if (!y2kbox_vmport_rpci("info-get guestinfo.y2kbox.gpu_identity",
-                            reply, sizeof(reply))) {
-        return 0;
-    }
-    if (reply[0] == '1' && reply[1] == ' ') {
-        *out_id = y2kbox_parse_profile_key(reply + 2);
-        return 1;
-    }
-    return 0;
+    y2kbox_copy_wstr_ascii(dd->DeviceString,
+                           sizeof(dd->DeviceString) / sizeof(WCHAR),
+                           prof->description);
+    y2kbox_copy_wstr_ascii(dd->DeviceID,
+                           sizeof(dd->DeviceID) / sizeof(WCHAR),
+                           prof->pnp_device_id);
 }
+
+/* --- Ring-3 VMPort GuestRPC client (implemented in y2kbox_vmport_client.c) --- */
+
+int y2kbox_vmport_rpci(const char *cmd, char *out_buf, size_t out_cap);
+int y2kbox_query_host_gpu_profile(Y2KBoxGpuProfileId *out_id);
 
 #endif /* Y2KBOX_GPU_COMMON_H */

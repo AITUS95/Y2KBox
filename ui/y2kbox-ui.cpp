@@ -619,9 +619,6 @@ extern "C" void y2kbox_ui_render(SDL_Renderer *renderer, int logical_width,
                 y2kbox_ui_cd_error.clear();
                 y2kbox_ui_show_cd_browser = true;
             }
-            if (ImGui::MenuItem("Insert Y2KBox Guest Tools Disc")) {
-                y2kbox_ui_insert_guest_tools_disc();
-            }
             if (ImGui::MenuItem("Mount/Eject Floppy Image")) {
                 char *favorite =
                     y2kbox_preferences_get_floppy_favorite_directory();
@@ -910,7 +907,7 @@ extern "C" void y2kbox_ui_render(SDL_Renderer *renderer, int logical_width,
             ImGui::TextUnformatted("GPU Compatibility Identity");
             static const char *const gpu_identity_labels[] = {
                 "NVIDIA GeForce 6800 GT (10DE:0045) - Recommended",
-                "ATI Radeon X800 XT (1002:4A4B)",
+                "ATI Radeon X1300 (1002:7146)",
                 "Native VMware SVGA II (15AD:0405)"
             };
             int gpu_identity = y2kbox_ui_gpu_identity;
