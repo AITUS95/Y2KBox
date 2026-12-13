@@ -41,7 +41,6 @@ class PreparedFile:
 class VolumeDescriptorSpec:
     """Parameters needed to serialize an ISO-9660 or Joliet volume descriptor."""
 
-    vol_type: int
     volume_id: str
     total_sectors: int
     path_table_size: int
@@ -143,7 +142,7 @@ def build_volume_descriptor(spec: VolumeDescriptorSpec) -> bytes:
     if len(spec.root_record) != 34:
         raise ValueError(f"Expected 34-byte root record, got {len(spec.root_record)}")
     sec = bytearray(SECTOR_SIZE)
-    sec[0] = spec.vol_type
+    sec[0] = 2 if spec.joliet else 1
     sec[1:6] = b"CD001"
     sec[6] = 1
 
@@ -245,7 +244,6 @@ def build_iso(
 
     pvd = build_volume_descriptor(
         VolumeDescriptorSpec(
-            vol_type=1,
             volume_id=volume_id,
             total_sectors=total_sectors,
             path_table_size=len(iso_l_pt),
@@ -257,7 +255,6 @@ def build_iso(
     )
     svd = build_volume_descriptor(
         VolumeDescriptorSpec(
-            vol_type=2,
             volume_id=volume_id,
             total_sectors=total_sectors,
             path_table_size=len(jol_l_pt),
