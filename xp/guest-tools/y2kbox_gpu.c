@@ -16,6 +16,7 @@
 
 /* --- Minimal D3D9 / D3D8 / DDraw7 ABI layouts (32-bit x86 Windows XP) --- */
 
+#pragma pack(push, 4)
 typedef struct {
     char Driver[512];
     char Description[512];
@@ -40,6 +41,7 @@ typedef struct {
     GUID DeviceIdentifier;
     DWORD WHQLLevel;
 } Y2K_D3DADAPTER_IDENTIFIER8;
+#pragma pack(pop)
 
 typedef Y2K_D3DADAPTER_IDENTIFIER8 Y2K_DDDEVICEIDENTIFIER2;
 

@@ -22,6 +22,7 @@
 #define IDC_BTN_TEST      104
 #define IDC_BTN_CLOSE     105
 
+#pragma pack(push, 4)
 typedef struct {
     char Driver[512];
     char Description[512];
@@ -34,6 +35,7 @@ typedef struct {
     GUID DeviceIdentifier;
     DWORD WHQLLevel;
 } ProbeD3D9Ident;
+#pragma pack(pop)
 
 typedef void *(WINAPI *PFN_D3DCreate9)(UINT);
 typedef ULONG (WINAPI *PFN_IUnknown_Release)(void *);
