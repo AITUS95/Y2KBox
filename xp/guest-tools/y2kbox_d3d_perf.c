@@ -409,12 +409,53 @@ static const Y2KSlotPatch g_dev8_patch[] = {
     DEV_PATCH(73, hook_D8DrawIndexedPrimitiveUP),
 };
 
-static void patch_device(void *dev, const Y2KSlotPatch *tbl, size_t n)
+static int patch_device(void *dev, const Y2KSlotPatch *tbl, size_t n)
 {
     size_t i;
+    int patched = 1;
     for (i = 0; i < n; i++) {
         y2kbox_patch_vtable_slot(dev, tbl[i].slot, tbl[i].hook, tbl[i].orig);
+        if ((*(void ***)dev)[tbl[i].slot] != tbl[i].hook) {
+            patched = 0;
+        }
     }
+    return patched;
+}
+
+static void report_device_init(const char *api, DWORD behavior, int patched)
+{
+    char cmd[128], reply[128], line[320];
+    DWORD written, saved_error = GetLastError();
+    int rpc_ok, n;
+    HANDLE file;
+
+    snprintf(cmd, sizeof(cmd),
+             "log y2kbox-telem-init api=%s behavior=0x%08lx hooks=%s",
+             api, (unsigned long)behavior, patched ? "ok" : "partial");
+    rpc_ok = y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
+    n = snprintf(line, sizeof(line), "%s rpc=%s reply=%.80s\r\n", cmd + 4,
+                 rpc_ok ? "received" : "failed", rpc_ok ? reply : "");
+    file = CreateFileA("C:\\y2kbox_telem_debug.txt", FILE_APPEND_DATA,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+                       FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        char error[128];
+        snprintf(error, sizeof(error),
+                 "y2kbox-telem-init: debug file open failed (%lu)\n",
+                 (unsigned long)GetLastError());
+        OutputDebugStringA(error);
+    } else {
+        if (n <= 0 || (size_t)n >= sizeof(line) ||
+            !WriteFile(file, line, (DWORD)n, &written, NULL) ||
+            written != (DWORD)n) {
+            OutputDebugStringA("y2kbox-telem-init: debug file write failed\n");
+        }
+        CloseHandle(file);
+    }
+    if (!rpc_ok || reply[0] != '1') {
+        OutputDebugStringA("y2kbox-telem-init: RPCI log request failed\n");
+    }
+    SetLastError(saved_error);
 }
 
 /* ---- CreateDevice hooks ---- */
@@ -431,7 +472,8 @@ static void patch_device(void *dev, const Y2KSlotPatch *tbl, size_t n)
         if (SUCCEEDED(hr) && out && *out) { \
             g_api = (API); \
             g_behavior = behavior; \
-            patch_device(*out, TBL, sizeof(TBL) / sizeof(TBL[0])); \
+            int patched = patch_device(*out, TBL, sizeof(TBL) / sizeof(TBL[0])); \
+            report_device_init(API, behavior, patched); \
         } \
         return hr; \
     }
