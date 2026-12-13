@@ -188,6 +188,8 @@ The hotkey enables the relevant VMVGA, VMPort GuestRPC, vdagent, and performance
 
 Additional `y2kbox-telem-lock` lines break observed lock attempts and cycles down by API, vertex buffer (`vb`), index buffer (`ib`) or texture/surface (`ts`), and DISCARD (`d`), NOOVERWRITE (`n`), both (`b`) or neither (`o`); each value is `count/cycles`. These lines are explicitly partial: unhooked resources are omitted, all pools seen through a hooked vtable are included, and concurrent or nested timings may overlap. The original `lock_kc`/`locks` fields use a fixed pointer table whose collisions and stale addresses can also cause omissions or misclassification.
 
+For D3D8, `y2kbox-telem-vp` reports partial `GetRenderState(SOFTWAREVERTEXPROCESSING)` samples at device creation, state changes, reset, state-block application and Present. These are not per-draw execution modes; failed queries count as unknown. `y2kbox-telem-sub` breaks the existing submission bucket down into draw, SetTexture, SetRenderState and Present counts/cycles; transform and light calls are not included. Instrumentation has overhead when enabled.
+
 **Advanced graphics diagnostics:** Developers investigating VMware SVGA graphics issues can optionally enable `VMVGA_TRACE_DEEP_GB_UPDATE` at compile time to capture detailed successful GB-UPDATE operations. This trace is **disabled by default** because it can generate substantial logging volume. It is intended for targeted graphics investigations, not ordinary tester logging; the regular Detailed capture hotkey does not require it.
 
 ### Which version of QEMU is Y2KBox based on?
