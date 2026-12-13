@@ -130,6 +130,29 @@ Optional Direct3D 8/9 frame-time telemetry (off by default, 0% overhead off):
   resources, draws = draw calls per frame, vp = vertex processing (hw/sw/mixed).
 - Under TCG (Windows hosts) RDTSC is virtual time: compare values with each
   other, not with wall-clock cycles.
+
+Optional bounded DISCARD correlation (requires telemetry enabled above):
+- Create C:\y2kbox_discard_probe.txt before launching the game. Remove it and
+  restart the game to disable. At most one VB/IB DISCARD call per process per
+  second is selected; a call already in progress prevents another selection.
+- Every selected call emits synchronous y2kbox-telem-discard begin/end RPC
+  markers around, but not inside, the timed original Lock. Some selected calls
+  are fast: slow=1 means >=1000000 guest RDTSC cycles, slow=0 below that,
+  slow=unknown means the counter moved backwards. This threshold is relative,
+  not a time in milliseconds. Failed Lock calls are reported too.
+- Match pid/tid/id between begin and end. Begin identifies API, resource pointer,
+  type, byte offset, size and flags; end gives guest RDTSC start/end and HRESULT.
+  A size of zero is the D3D API's remaining-buffer convention, not a byte count.
+  begin_rpc=0 reports send failure, not capture acceptance. A marker outside
+  capture is lost; a capture may start/end between markers. Other simultaneous
+  threads and unhooked vtables are not sampled; rate-limited or busy candidates
+  are skipped without a loss count. There is no guest sample buffer or replay.
+  These are not exhaustive slow-call counts; resource addresses can be reused.
+- Look for FIFO, fence, SYNC and polling log records between matching markers.
+  Their host logging order is only a coarse window: threads and asynchronous
+  processing may interleave, and guest RDTSC is not calibrated to host time.
+  RPC, capture and scheduling perturb execution, so neither the markers nor
+  events in the window prove what a call waited for or establish causality.
 EOF
 
 echo "[guest-tools] Building $OUT_DIR/y2kbox-tools.iso..."

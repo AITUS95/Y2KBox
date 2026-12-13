@@ -5,6 +5,9 @@
 
 static unsigned rpc_calls, patch_calls;
 static char last_rpc[256];
+static char rpc_history[4][256];
+static int fail_rpc, in_fake_lock, rpc_in_fake_lock;
+static HRESULT fake_lock_result = E_FAIL;
 static DWORD fake_vp;
 static int fail_vp_query;
 static int fail_device_call;
@@ -17,17 +20,26 @@ void y2kbox_patch_vtable_slot(void *obj, size_t slot, void *hook, void **orig)
 
 int y2kbox_vmport_rpci(const char *cmd, char *out, size_t cap)
 {
+    if (in_fake_lock) {
+        rpc_in_fake_lock = 1;
+    }
+    if (rpc_calls < 4) {
+        y2kbox_copy_str(rpc_history[rpc_calls], sizeof(rpc_history[0]), cmd);
+    }
     rpc_calls++;
     y2kbox_copy_str(last_rpc, sizeof(last_rpc), cmd);
     y2kbox_copy_str(out, cap, "1 0");
-    return 1;
+    return !fail_rpc;
 }
 
 static HRESULT WINAPI fake_buffer_lock(void *self, UINT off, UINT size,
                                        void **data, DWORD flags)
 {
     (void)self; (void)off; (void)size; (void)data; (void)flags;
-    return E_FAIL;
+    in_fake_lock = 1;
+    SetLastError(456);
+    in_fake_lock = 0;
+    return fake_lock_result;
 }
 
 static HRESULT WINAPI fake_texture_lock(void *self, UINT level, void *lr,
@@ -225,6 +237,61 @@ int main(void)
         !strstr(last_rpc, "unknown=1 partial=1")) {
         return 12;
     }
-    puts("D3D lock, VP sampling, submission breakdown and RPC bounds OK");
+    InterlockedExchange(&g_discard_probe_enabled, 1);
+    InterlockedExchange(&g_discard_probe_last_tick, (LONG)(GetTickCount() - 1000));
+    rpc_calls = 0;
+    if (hook_VB8Lock(first, 17, 81, NULL, Y2K_D3DLOCK_DISCARD) != E_FAIL ||
+        rpc_calls != 2 || rpc_in_fake_lock || GetLastError() != 456 ||
+        !strstr(rpc_history[0], "y2kbox-telem-discard begin") ||
+        !strstr(rpc_history[0], "api=8 type=vb") ||
+        !strstr(rpc_history[0], "off=17 size=81 flags=0x00002000") ||
+        !strstr(rpc_history[1], "y2kbox-telem-discard end") ||
+        !strstr(rpc_history[1], "tsc_start=") ||
+        !strstr(rpc_history[1], "tsc_end=") ||
+        !strstr(rpc_history[1], "hr=0x80004005") ||
+        !strstr(rpc_history[1], "begin_rpc=1")) {
+        return 13;
+    }
+    rpc_calls = 0;
+    hook_VB8Lock(first, 0, 0, NULL, Y2K_D3DLOCK_DISCARD);
+    if (rpc_calls != 0) {
+        return 14;
+    }
+    InterlockedExchange(&g_discard_probe_last_tick, (LONG)(GetTickCount() - 1000));
+    fail_rpc = 1;
+    rpc_calls = 0;
+    hook_VB8Lock(first, 0, 0, NULL, Y2K_D3DLOCK_DISCARD);
+    if (rpc_calls != 2 || !strstr(rpc_history[1], "begin_rpc=0") ||
+        g_discard_probe_busy) {
+        return 15;
+    }
+    fail_rpc = 0;
+    InterlockedExchange(&g_discard_probe_busy, 1);
+    rpc_calls = 0;
+    hook_VB8Lock(first, 0, 0, NULL, Y2K_D3DLOCK_DISCARD);
+    InterlockedExchange(&g_discard_probe_busy, 0);
+    if (rpc_calls != 0) {
+        return 16;
+    }
+    rpc_calls = 0;
+    discard_probe_end(1, 1, 100, 99, E_FAIL);
+    if (rpc_calls != 1 || !strstr(last_rpc, "slow=unknown")) {
+        return 17;
+    }
+    rpc_calls = 0;
+    discard_probe_end(2, 1, 0, Y2KBOX_DISCARD_SLOW_CYCLES, S_OK);
+    if (rpc_calls != 1 || !strstr(last_rpc, "slow=1") ||
+        !strstr(last_rpc, "hr=0x00000000")) {
+        return 18;
+    }
+    InterlockedExchange(&g_discard_probe_last_tick, (LONG)(GetTickCount() - 1000));
+    fake_lock_result = S_OK;
+    rpc_calls = 0;
+    if (hook_IB9Lock(first, 9, 0, NULL, Y2K_D3DLOCK_DISCARD) != S_OK ||
+        rpc_calls != 2 || !strstr(rpc_history[0], "api=9 type=ib") ||
+        !strstr(rpc_history[1], "hr=0x00000000")) {
+        return 19;
+    }
+    puts("D3D lock, VP sampling, submission and bounded DISCARD markers OK");
     return 0;
 }

@@ -14,8 +14,10 @@
 #include <stdio.h>
 
 #define Y2KBOX_TELEM_FLAG_PATH "C:\\y2kbox_d3d_telemetry.txt"
+#define Y2KBOX_DISCARD_PROBE_PATH "C:\\y2kbox_discard_probe.txt"
 #define Y2KBOX_TELEM_GUESTINFO "info-get guestinfo.y2kbox.telemetry_enabled"
 #define Y2KBOX_TELEM_INTERVAL_MS 1000
+#define Y2KBOX_DISCARD_SLOW_CYCLES 1000000ull
 
 #define Y2K_D3DPOOL_DEFAULT       0u
 #define Y2K_D3DUSAGE_RENDERTARGET 0x00000001ul
@@ -65,6 +67,10 @@ static Y2KLockBucket g_submit_breakdown[2][Y2K_SUB_TYPES];
 static unsigned long long g_vp_samples[Y2K_VP_SOURCES][Y2K_VP_VALUES];
 
 static volatile LONG g_flusher_started = 0;
+static volatile LONG g_discard_probe_enabled = 0;
+static volatile LONG g_discard_probe_busy = 0;
+static volatile LONG g_discard_probe_last_tick = 0;
+static volatile LONG g_discard_probe_sequence = 0;
 static const char *g_api = "d3d9";
 static volatile DWORD g_behavior = 0;
 static char g_exe_name[16] = "?";
@@ -152,6 +158,76 @@ static int res_is_tracked(const void *p)
                                               NULL, NULL) == p;
 }
 
+static int discard_marker(const char *cmd)
+{
+    char reply[64];
+    if (!y2kbox_vmport_rpci(cmd, reply, sizeof(reply)) || reply[0] != '1') {
+        OutputDebugStringA("y2kbox-telem-discard: RPCI log request failed\n");
+        return 0;
+    }
+    return 1;
+}
+
+static LONG discard_probe_begin(void *resource, UINT off, UINT size, DWORD flags,
+                                unsigned api, const char *type, int *begin_ok)
+{
+    DWORD now, error;
+    LONG seq = 0;
+    char cmd[256];
+    int n;
+
+    if (!(flags & Y2K_D3DLOCK_DISCARD) ||
+        !InterlockedCompareExchange(&g_discard_probe_enabled, 0, 0) ||
+        InterlockedCompareExchange(&g_discard_probe_busy, 1, 0) != 0) {
+        return 0;
+    }
+    error = GetLastError();
+    now = GetTickCount();
+    if ((DWORD)(now - (DWORD)g_discard_probe_last_tick) < 1000) {
+        InterlockedExchange(&g_discard_probe_busy, 0);
+        SetLastError(error);
+        return 0;
+    }
+    InterlockedExchange(&g_discard_probe_last_tick, (LONG)now);
+    seq = InterlockedIncrement(&g_discard_probe_sequence);
+    if (!seq) {
+        seq = InterlockedIncrement(&g_discard_probe_sequence);
+    }
+    n = snprintf(cmd, sizeof(cmd),
+                 "log y2kbox-telem-discard begin pid=%lu tid=%lu id=%lu api=%u "
+                 "type=%s obj=%p off=%u size=%u flags=0x%08lx",
+                 (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId(),
+                 (unsigned long)(DWORD)seq, api, type, resource, off, size,
+                 (unsigned long)flags);
+    *begin_ok = n > 0 && (size_t)n < sizeof(cmd) && discard_marker(cmd);
+    SetLastError(error);
+    return seq;
+}
+
+static void discard_probe_end(LONG seq, int begin_ok, unsigned long long start,
+                              unsigned long long end, HRESULT hr)
+{
+    DWORD error = GetLastError();
+    char cmd[256];
+    int n;
+
+    n = snprintf(cmd, sizeof(cmd),
+                 "log y2kbox-telem-discard end pid=%lu tid=%lu id=%lu "
+                 "tsc_start=%llu tsc_end=%llu hr=0x%08lx slow=%s begin_rpc=%d",
+                 (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId(),
+                 (unsigned long)(DWORD)seq, start, end, (unsigned long)hr,
+                 end < start ? "unknown" :
+                 end - start >= Y2KBOX_DISCARD_SLOW_CYCLES ? "1" : "0",
+                 begin_ok);
+    if (n > 0 && (size_t)n < sizeof(cmd)) {
+        discard_marker(cmd);
+    } else {
+        OutputDebugStringA("y2kbox-telem-discard: marker formatting failed\n");
+    }
+    InterlockedExchange(&g_discard_probe_busy, 0);
+    SetLastError(error);
+}
+
 /* ---- Lock hooks (shapes are identical for D3D8 and D3D9) ---- */
 
 #define LOCK_HOOK(fn, PARAMS, ARGS, API, TYPE) \
@@ -178,12 +254,31 @@ static int res_is_tracked(const void *p)
 
 LOCK_HOOK(hook_Tex9Lock, TEX_LOCK_PARAMS, TEX_LOCK_ARGS, 1, Y2K_LOCK_SURFACE)
 LOCK_HOOK(hook_Surf9Lock, SURF_LOCK_PARAMS, SURF_LOCK_ARGS, 1, Y2K_LOCK_SURFACE)
-LOCK_HOOK(hook_VB9Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS, 1, Y2K_LOCK_VB)
-LOCK_HOOK(hook_IB9Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS, 1, Y2K_LOCK_IB)
 LOCK_HOOK(hook_Tex8Lock, TEX_LOCK_PARAMS, TEX_LOCK_ARGS, 0, Y2K_LOCK_SURFACE)
 LOCK_HOOK(hook_Surf8Lock, SURF_LOCK_PARAMS, SURF_LOCK_ARGS, 0, Y2K_LOCK_SURFACE)
-LOCK_HOOK(hook_VB8Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS, 0, Y2K_LOCK_VB)
-LOCK_HOOK(hook_IB8Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS, 0, Y2K_LOCK_IB)
+
+#define BUFFER_LOCK_HOOK(fn, API, API_NUMBER, TYPE, NAME) \
+    static void *g_orig_##fn; \
+    static HRESULT WINAPI fn BUF_LOCK_PARAMS \
+    { \
+        typedef HRESULT (WINAPI *fn##_pfn) BUF_LOCK_PARAMS; \
+        fn##_pfn orig = (fn##_pfn)g_orig_##fn; \
+        int tracked = res_is_tracked(self), begin_ok = 0; \
+        LONG seq = discard_probe_begin(self, off, size, flags, API_NUMBER, NAME, &begin_ok); \
+        unsigned long long t0 = y2k_rdtsc(); \
+        HRESULT hr = orig BUF_LOCK_ARGS; \
+        unsigned long long t1 = y2k_rdtsc(); \
+        if (seq) { \
+            discard_probe_end(seq, begin_ok, t0, t1, hr); \
+        } \
+        add_lock(t1 - t0, tracked, API, TYPE, flags); \
+        return hr; \
+    }
+
+BUFFER_LOCK_HOOK(hook_VB9Lock, 1, 9, Y2K_LOCK_VB, "vb")
+BUFFER_LOCK_HOOK(hook_IB9Lock, 1, 9, Y2K_LOCK_IB, "ib")
+BUFFER_LOCK_HOOK(hook_VB8Lock, 0, 8, Y2K_LOCK_VB, "vb")
+BUFFER_LOCK_HOOK(hook_IB8Lock, 0, 8, Y2K_LOCK_IB, "ib")
 
 /* Vtable slots: IDirect3DTexture9::LockRect=19, Surface9::LockRect=13,
  * VertexBuffer9/IndexBuffer9::Lock=11, Texture8::LockRect=16,
@@ -677,6 +772,10 @@ int y2kbox_d3d_perf_enabled(void)
                   !(attrs & FILE_ATTRIBUTE_DIRECTORY)) ? 2 : 1;
         }
         if (st == 2) {
+            attrs = GetFileAttributesA(Y2KBOX_DISCARD_PROBE_PATH);
+            if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                InterlockedExchange(&g_discard_probe_enabled, 1);
+            }
             capture_exe_name();
         }
         InterlockedExchange(&g_enabled_state, st);
