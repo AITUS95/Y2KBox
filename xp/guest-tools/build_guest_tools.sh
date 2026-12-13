@@ -29,6 +29,7 @@ echo "[guest-tools] Compiling y2kbox_gpu.dll with $CC..."
     "$SCRIPT_DIR/y2kbox_gpu.c" \
     "$SCRIPT_DIR/y2kbox_gpu_patch.c" \
     "$SCRIPT_DIR/y2kbox_d3d9_trace.c" \
+    "$SCRIPT_DIR/y2kbox_d3d_perf.c" \
     "$SCRIPT_DIR/y2kbox_vmport_client.c" \
     -lkernel32 -luser32
 
@@ -90,6 +91,22 @@ To switch GPU profiles (NVIDIA GeForce 6800 GT / ATI Radeon X1300 / Native):
 
 To uninstall:
 - Run Y2KBoxTools.exe and click "Uninstall".
+
+Optional Direct3D 8/9 frame-time telemetry (off by default, 0% overhead off):
+- Tick "Enable D3D telemetry" in Y2KBoxTools.exe (sets
+  guestinfo.y2kbox.telemetry_enabled=1 on the host), or create the empty file
+  C:\y2kbox_d3d_telemetry.txt (used only while the host value is unset; an
+  explicit host 0/1 wins). Games pick the setting up at their next launch.
+- Start a Detailed capture (Ctrl+Alt+L); every ~5 s each game appends one line
+  to y2kbox-log-*.log.gz, for example:
+  y2kbox-telem api=d3d8 pid=1234 exe=hd2.exe vp=hw ms=5000 frames=300
+  frame_kc=16000 max_kc=40000 sub_kc=3000 present_kc=900 lock_kc=0 locks=0 draws=450
+- Values are per-frame averages in kilocycles of RDTSC: frame = Present to
+  Present, sub = D3D draw/state/Present call time (present is the Present part),
+  lock = Lock/LockRect stalls on D3DPOOL_DEFAULT, render-target and dynamic
+  resources, draws = draw calls per frame, vp = vertex processing (hw/sw/mixed).
+- Under TCG (Windows hosts) RDTSC is virtual time: compare values with each
+  other, not with wall-clock cycles.
 EOF
 
 echo "[guest-tools] Building $OUT_DIR/y2kbox-tools.iso..."

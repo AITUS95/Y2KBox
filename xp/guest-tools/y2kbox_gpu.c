@@ -9,6 +9,7 @@
  */
 
 #include "y2kbox_d3d9_trace.h"
+#include "y2kbox_d3d_perf.h"
 #include <stdio.h>
 
 /* IID_IDirectDraw7 = {15e65ec0-3b9c-11d2-b92f-00609797ea5b} */
@@ -115,6 +116,7 @@ static void *WINAPI hook_Direct3DCreate9(UINT sdk_version)
         y2kbox_patch_vtable_slot(obj, 5, (void *)hook_D3D9_GetAdapterIdentifier,
                                  &g_orig_D3D9_GetAdapterIdentifier);
         y2kbox_d3d9_trace_attach_d3d9(obj);
+        y2kbox_d3d_perf_attach_d3d9(obj);
     }
     return obj;
 }
@@ -167,6 +169,7 @@ static void *WINAPI hook_Direct3DCreate8(UINT sdk_version)
         /* IDirect3D8::GetAdapterIdentifier is vtable slot 5 */
         y2kbox_patch_vtable_slot(obj, 5, (void *)hook_D3D8_GetAdapterIdentifier,
                                  &g_orig_D3D8_GetAdapterIdentifier);
+        y2kbox_d3d_perf_attach_d3d8(obj);
     }
     return obj;
 }

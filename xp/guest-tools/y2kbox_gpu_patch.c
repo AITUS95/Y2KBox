@@ -71,7 +71,12 @@ void y2kbox_patch_vtable_slot(void *com_obj, size_t slot_index,
         return;
     }
     cur = vtable[slot_index];
-    if (!cur || cur == hook_fn) {
+    /*
+     * Objects of one class share a vtable, so the slot may already hold this
+     * hook. Never record the hook as its own "original" (infinite recursion).
+     */
+    if (!cur || cur == hook_fn ||
+        InterlockedCompareExchangePointer(orig_slot_storage, NULL, NULL) == hook_fn) {
         return;
     }
 

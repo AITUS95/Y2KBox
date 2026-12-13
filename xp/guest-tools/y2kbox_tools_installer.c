@@ -23,8 +23,34 @@
 #define IDC_BTN_UNINSTALL 103
 #define IDC_BTN_TEST      104
 #define IDC_BTN_CLOSE     105
+#define IDC_CHK_TELEMETRY 106
+
+#define TELEMETRY_KEY     "guestinfo.y2kbox.telemetry_enabled"
 
 static HWND g_status_edit = NULL;
+static HWND g_telemetry_chk = NULL;
+
+/* Returns 1 when the host reports an explicit value; *enabled gets its state. */
+static int query_telemetry_flag(int *enabled)
+{
+    char reply[64];
+    if (y2kbox_vmport_rpci("info-get " TELEMETRY_KEY, reply, sizeof(reply)) &&
+        reply[0] == '1' && reply[1] == ' ') {
+        *enabled = (reply[2] == '1');
+        return 1;
+    }
+    *enabled = 0;
+    return 0;
+}
+
+static int set_telemetry_flag(int enabled)
+{
+    char reply[64];
+    return y2kbox_vmport_rpci(enabled ? "info-set " TELEMETRY_KEY " 1"
+                                      : "info-set " TELEMETRY_KEY " 0",
+                              reply, sizeof(reply)) &&
+           reply[0] == '1';
+}
 
 static void get_system32_dll_path(char *out, size_t cap)
 {
@@ -293,6 +319,8 @@ static void refresh_status_text(void)
     int reg_present;
     Y2KBoxGpuProfileId host_id = Y2KBOX_PROFILE_NATIVE;
     int host_connected;
+    int telem_on;
+    int telem_set;
     const Y2KBoxGpuProfile *prof;
 
     get_system32_dll_path(dst, sizeof(dst));
@@ -301,6 +329,11 @@ static void refresh_status_text(void)
     reg_present = appinit_contains_token(appinit, SHIM_DLL_NAME);
     host_connected = y2kbox_query_host_gpu_profile(&host_id);
     prof = y2kbox_profile_by_id(host_id);
+    telem_set = query_telemetry_flag(&telem_on);
+    if (g_telemetry_chk) {
+        SendMessageA(g_telemetry_chk, BM_SETCHECK,
+                     telem_on ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
 
     snprintf(status, sizeof(status),
              "Y2KBox Windows XP GPU Compatibility Helper\r\n"
@@ -309,7 +342,8 @@ static void refresh_status_text(void)
              "System32 DLL  : %s\r\n"
              "AppInit_DLLs  : %s\r\n"
              "Y2KBox Host   : %s\r\n"
-             "Active Profile: %s (%04lX:%04lX)\r\n\r\n"
+             "Active Profile: %s (%04lX:%04lX)\r\n"
+             "D3D Telemetry : %s\r\n\r\n"
              "How it works:\r\n"
              "Keeps your VMware SVGA II driver (15AD:0405) intact while "
              "reporting a period-accurate GPU identity to Direct3D 8/9 and "
@@ -321,7 +355,9 @@ static void refresh_status_text(void)
              host_connected ? "Connected via VMPort" : "Not detected (host profile unavailable)",
              host_connected ? prof->description : "N/A",
              host_connected ? (unsigned long)prof->vendor_id : 0ul,
-             host_connected ? (unsigned long)prof->device_id : 0ul);
+             host_connected ? (unsigned long)prof->device_id : 0ul,
+             !telem_set ? "Not set (off unless C:\\y2kbox_d3d_telemetry.txt exists)" :
+             telem_on ? "ON (games launched from now on)" : "OFF");
 
     if (g_status_edit) {
         SetWindowTextA(g_status_edit, status);
@@ -338,8 +374,14 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_status_edit = CreateWindowExA(
             WS_EX_CLIENTEDGE, "EDIT", "",
             WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
-            14, 14, 456, 200, hwnd, (HMENU)(uintptr_t)IDC_STATUS_TEXT, NULL, NULL);
+            14, 14, 456, 170, hwnd, (HMENU)(uintptr_t)IDC_STATUS_TEXT, NULL, NULL);
         SendMessageA(g_status_edit, WM_SETFONT, (WPARAM)font, TRUE);
+
+        g_telemetry_chk = CreateWindowA(
+            "BUTTON", "Enable D3D telemetry (applies to games started afterwards)",
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+            14, 192, 456, 20, hwnd, (HMENU)(uintptr_t)IDC_CHK_TELEMETRY, NULL, NULL);
+        SendMessageA(g_telemetry_chk, WM_SETFONT, (WPARAM)font, TRUE);
 
         ctrl = CreateWindowA("BUTTON", "Install / Update",
                              WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
@@ -386,6 +428,15 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case IDC_BTN_TEST:
             run_child_probe_dialog(hwnd);
             return 0;
+        case IDC_CHK_TELEMETRY: {
+            int want = (SendMessageA(g_telemetry_chk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            if (!set_telemetry_flag(want)) {
+                MessageBoxA(hwnd, "Could not reach the Y2KBox host over VMPort.",
+                            "Y2KBox Guest Tools", MB_OK | MB_ICONERROR);
+            }
+            refresh_status_text();
+            return 0;
+        }
         case IDC_BTN_CLOSE:
             DestroyWindow(hwnd);
             return 0;

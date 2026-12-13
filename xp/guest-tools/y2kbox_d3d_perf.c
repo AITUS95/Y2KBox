@@ -1,0 +1,504 @@
+/*
+ * Opt-in Direct3D 8/9 frame-time telemetry probe for y2kbox_gpu.dll.
+ *
+ * Gating happens once per process in IDirect3D8/9::CreateDevice's parent
+ * (Direct3DCreate8/9). When disabled no vtable slot is patched, so there is
+ * no per-call cost. When enabled it splits RDTSC cycles per frame into total
+ * (Present to Present), D3D submission (draw/state/Present calls) and Lock
+ * stalls, and a lazily started thread sends one compact summary line every
+ * ~5 s over VMPort GuestRPC ("log y2kbox-telem ..."). RDTSC under TCG is
+ * virtual time, so cycle counts are only meaningful relative to each other.
+ */
+
+#include "y2kbox_d3d_perf.h"
+#include <stdio.h>
+
+#define Y2KBOX_TELEM_FLAG_PATH "C:\\y2kbox_d3d_telemetry.txt"
+#define Y2KBOX_TELEM_GUESTINFO "info-get guestinfo.y2kbox.telemetry_enabled"
+#define Y2KBOX_TELEM_INTERVAL_MS 5000
+
+#define Y2K_D3DPOOL_DEFAULT       0u
+#define Y2K_D3DUSAGE_RENDERTARGET 0x00000001ul
+#define Y2K_D3DUSAGE_DYNAMIC      0x00000200ul
+#define Y2K_D3DCREATE_PURE        0x00000010ul
+#define Y2K_D3DCREATE_SOFTWARE_VP 0x00000020ul
+#define Y2K_D3DCREATE_HARDWARE_VP 0x00000040ul
+#define Y2K_D3DCREATE_MIXED_VP    0x00000080ul
+
+typedef enum {
+    K_TEX9, K_SURF9, K_VB9, K_IB9, K_TEX8, K_SURF8, K_VB8, K_IB8, K_COUNT
+} Y2KResKind;
+
+typedef struct {
+    size_t slot;
+    void *hook;
+    void **orig;
+} Y2KSlotPatch;
+
+static volatile LONG g_enabled_state = 0; /* 0 = unchecked, 1 = off, 2 = on */
+
+static volatile LONG g_stat_lock = 0;
+static unsigned long long g_frames, g_frame_sum, g_frame_max;
+static unsigned long long g_submit_sum, g_present_sum, g_lock_sum;
+static unsigned long long g_draws, g_locks;
+static unsigned long long g_last_present_t0;
+
+static volatile LONG g_flusher_started = 0;
+static const char *g_api = "d3d9";
+static volatile DWORD g_behavior = 0;
+static char g_exe_name[32] = "?";
+
+/*
+ * Lock classification is deliberately simple: resources created in
+ * D3DPOOL_DEFAULT, as render targets, or with D3DUSAGE_DYNAMIC are recorded
+ * in a small direct-mapped pointer table (collisions simply evict). Lock time
+ * is only counted for pointers present in the table. Texture sub-surfaces
+ * obtained via GetSurfaceLevel/GetBackBuffer are not tracked.
+ */
+#define Y2K_RES_TABLE_SIZE 512
+static void *volatile g_res_table[Y2K_RES_TABLE_SIZE];
+
+static inline unsigned long long y2k_rdtsc(void)
+{
+    unsigned long long t;
+    __asm__ __volatile__("rdtsc" : "=A"(t));
+    return t;
+}
+
+static void stat_lock(void)
+{
+    while (InterlockedExchange(&g_stat_lock, 1) != 0) {
+        Sleep(0);
+    }
+}
+
+static void stat_unlock(void)
+{
+    InterlockedExchange(&g_stat_lock, 0);
+}
+
+static void add_submit(unsigned long long cycles, unsigned draw)
+{
+    stat_lock();
+    g_submit_sum += cycles;
+    g_draws += draw;
+    stat_unlock();
+}
+
+static void add_lock(unsigned long long cycles)
+{
+    stat_lock();
+    g_lock_sum += cycles;
+    g_locks++;
+    stat_unlock();
+}
+
+static size_t res_index(const void *p)
+{
+    return ((size_t)p >> 4) & (Y2K_RES_TABLE_SIZE - 1);
+}
+
+static int res_is_tracked(const void *p)
+{
+    return g_res_table[res_index(p)] == p;
+}
+
+/* ---- Lock hooks (shapes are identical for D3D8 and D3D9) ---- */
+
+#define LOCK_HOOK(fn, PARAMS, ARGS) \
+    static void *g_orig_##fn; \
+    static HRESULT WINAPI fn PARAMS \
+    { \
+        typedef HRESULT (WINAPI *fn##_pfn) PARAMS; \
+        fn##_pfn orig = (fn##_pfn)g_orig_##fn; \
+        unsigned long long t0; \
+        HRESULT hr; \
+        if (!res_is_tracked(self)) { \
+            return orig ARGS; \
+        } \
+        t0 = y2k_rdtsc(); \
+        hr = orig ARGS; \
+        add_lock(y2k_rdtsc() - t0); \
+        return hr; \
+    }
+
+#define TEX_LOCK_PARAMS (void *self, UINT level, void *lr, const RECT *rect, DWORD flags)
+#define TEX_LOCK_ARGS (self, level, lr, rect, flags)
+#define SURF_LOCK_PARAMS (void *self, void *lr, const RECT *rect, DWORD flags)
+#define SURF_LOCK_ARGS (self, lr, rect, flags)
+#define BUF_LOCK_PARAMS (void *self, UINT off, UINT size, void **data, DWORD flags)
+#define BUF_LOCK_ARGS (self, off, size, data, flags)
+
+LOCK_HOOK(hook_Tex9Lock, TEX_LOCK_PARAMS, TEX_LOCK_ARGS)
+LOCK_HOOK(hook_Surf9Lock, SURF_LOCK_PARAMS, SURF_LOCK_ARGS)
+LOCK_HOOK(hook_VB9Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS)
+LOCK_HOOK(hook_IB9Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS)
+LOCK_HOOK(hook_Tex8Lock, TEX_LOCK_PARAMS, TEX_LOCK_ARGS)
+LOCK_HOOK(hook_Surf8Lock, SURF_LOCK_PARAMS, SURF_LOCK_ARGS)
+LOCK_HOOK(hook_VB8Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS)
+LOCK_HOOK(hook_IB8Lock, BUF_LOCK_PARAMS, BUF_LOCK_ARGS)
+
+/* Vtable slots: IDirect3DTexture9::LockRect=19, Surface9::LockRect=13,
+ * VertexBuffer9/IndexBuffer9::Lock=11, Texture8::LockRect=16,
+ * Surface8::LockRect=9, VertexBuffer8/IndexBuffer8::Lock=11. */
+static const Y2KSlotPatch g_lock_patch[K_COUNT] = {
+    [K_TEX9]  = { 19, (void *)hook_Tex9Lock,  &g_orig_hook_Tex9Lock },
+    [K_SURF9] = { 13, (void *)hook_Surf9Lock, &g_orig_hook_Surf9Lock },
+    [K_VB9]   = { 11, (void *)hook_VB9Lock,   &g_orig_hook_VB9Lock },
+    [K_IB9]   = { 11, (void *)hook_IB9Lock,   &g_orig_hook_IB9Lock },
+    [K_TEX8]  = { 16, (void *)hook_Tex8Lock,  &g_orig_hook_Tex8Lock },
+    [K_SURF8] = {  9, (void *)hook_Surf8Lock, &g_orig_hook_Surf8Lock },
+    [K_VB8]   = { 11, (void *)hook_VB8Lock,   &g_orig_hook_VB8Lock },
+    [K_IB8]   = { 11, (void *)hook_IB8Lock,   &g_orig_hook_IB8Lock },
+};
+
+static void note_resource(void *obj, Y2KResKind kind, int tracked)
+{
+    size_t i = res_index(obj);
+
+    if (!tracked) {
+        if (g_res_table[i] == obj) {
+            g_res_table[i] = NULL;
+        }
+        return;
+    }
+    g_res_table[i] = obj;
+    y2kbox_patch_vtable_slot(obj, g_lock_patch[kind].slot,
+                             g_lock_patch[kind].hook, g_lock_patch[kind].orig);
+}
+
+static int usage_is_stall_prone(DWORD usage, UINT pool)
+{
+    return pool == Y2K_D3DPOOL_DEFAULT ||
+           (usage & (Y2K_D3DUSAGE_RENDERTARGET | Y2K_D3DUSAGE_DYNAMIC)) != 0;
+}
+
+/* ---- Resource creation hooks ---- */
+
+#define CREATE_HOOK(fn, PARAMS, ARGS, OUT, KIND, TRACKED) \
+    static void *g_orig_##fn; \
+    static HRESULT WINAPI fn PARAMS \
+    { \
+        typedef HRESULT (WINAPI *fn##_pfn) PARAMS; \
+        HRESULT hr = ((fn##_pfn)g_orig_##fn) ARGS; \
+        if (SUCCEEDED(hr) && (OUT) && *(OUT)) { \
+            note_resource(*(OUT), (KIND), (TRACKED)); \
+        } \
+        return hr; \
+    }
+
+/* D3D9 (extra trailing HANDLE* shared-handle argument) */
+CREATE_HOOK(hook_D9CreateTexture,
+            (void *self, UINT w, UINT h, UINT lv, DWORD usage, UINT fmt, UINT pool,
+             void **out, HANDLE *sh),
+            (self, w, h, lv, usage, fmt, pool, out, sh),
+            out, K_TEX9, usage_is_stall_prone(usage, pool))
+CREATE_HOOK(hook_D9CreateVB,
+            (void *self, UINT len, DWORD usage, DWORD fvf, UINT pool,
+             void **out, HANDLE *sh),
+            (self, len, usage, fvf, pool, out, sh),
+            out, K_VB9, usage_is_stall_prone(usage, pool))
+CREATE_HOOK(hook_D9CreateIB,
+            (void *self, UINT len, DWORD usage, UINT fmt, UINT pool,
+             void **out, HANDLE *sh),
+            (self, len, usage, fmt, pool, out, sh),
+            out, K_IB9, usage_is_stall_prone(usage, pool))
+CREATE_HOOK(hook_D9CreateRT,
+            (void *self, UINT w, UINT h, UINT fmt, UINT ms, DWORD msq, BOOL lockable,
+             void **out, HANDLE *sh),
+            (self, w, h, fmt, ms, msq, lockable, out, sh),
+            out, K_SURF9, lockable)
+CREATE_HOOK(hook_D9CreateOffscreen,
+            (void *self, UINT w, UINT h, UINT fmt, UINT pool, void **out, HANDLE *sh),
+            (self, w, h, fmt, pool, out, sh),
+            out, K_SURF9, pool == Y2K_D3DPOOL_DEFAULT)
+
+CREATE_HOOK(hook_D8CreateTexture,
+            (void *self, UINT w, UINT h, UINT lv, DWORD usage, UINT fmt, UINT pool,
+             void **out),
+            (self, w, h, lv, usage, fmt, pool, out),
+            out, K_TEX8, usage_is_stall_prone(usage, pool))
+CREATE_HOOK(hook_D8CreateVB,
+            (void *self, UINT len, DWORD usage, DWORD fvf, UINT pool, void **out),
+            (self, len, usage, fvf, pool, out),
+            out, K_VB8, usage_is_stall_prone(usage, pool))
+CREATE_HOOK(hook_D8CreateIB,
+            (void *self, UINT len, DWORD usage, UINT fmt, UINT pool, void **out),
+            (self, len, usage, fmt, pool, out),
+            out, K_IB8, usage_is_stall_prone(usage, pool))
+CREATE_HOOK(hook_D8CreateRT,
+            (void *self, UINT w, UINT h, UINT fmt, UINT ms, BOOL lockable, void **out),
+            (self, w, h, fmt, ms, lockable, out),
+            out, K_SURF8, lockable)
+
+/* ---- Flusher thread ---- */
+
+static void format_vp_mode(DWORD b, char *out, size_t cap)
+{
+    const char *mode = (b & Y2K_D3DCREATE_HARDWARE_VP) ? "hw" :
+                       (b & Y2K_D3DCREATE_MIXED_VP) ? "mixed" :
+                       (b & Y2K_D3DCREATE_SOFTWARE_VP) ? "sw" : "unk";
+    snprintf(out, cap, "%s%s", mode, (b & Y2K_D3DCREATE_PURE) ? "+pure" : "");
+}
+
+static DWORD WINAPI telemetry_flusher(LPVOID arg)
+{
+    DWORD last_tick = GetTickCount();
+    (void)arg;
+
+    for (;;) {
+        unsigned long long frames, fsum, fmax, ssum, psum, lsum, draws, locks;
+        char vp[16];
+        char cmd[256];
+        char reply[64];
+        DWORD now, dt_ms;
+
+        Sleep(Y2KBOX_TELEM_INTERVAL_MS);
+
+        stat_lock();
+        frames = g_frames; fsum = g_frame_sum; fmax = g_frame_max;
+        ssum = g_submit_sum; psum = g_present_sum; lsum = g_lock_sum;
+        draws = g_draws; locks = g_locks;
+        g_frames = g_frame_sum = g_frame_max = 0;
+        g_submit_sum = g_present_sum = g_lock_sum = 0;
+        g_draws = g_locks = 0;
+        stat_unlock();
+
+        now = GetTickCount();
+        dt_ms = now - last_tick;
+        last_tick = now;
+        if (frames == 0) {
+            continue;
+        }
+
+        format_vp_mode(g_behavior, vp, sizeof(vp));
+        /* Averages are in kilocycles per frame so they fit unsigned long. */
+        snprintf(cmd, sizeof(cmd),
+                 "log y2kbox-telem api=%s pid=%lu exe=%s vp=%s ms=%lu frames=%lu "
+                 "frame_kc=%lu max_kc=%lu sub_kc=%lu present_kc=%lu "
+                 "lock_kc=%lu locks=%lu draws=%lu",
+                 g_api, (unsigned long)GetCurrentProcessId(), g_exe_name, vp,
+                 (unsigned long)dt_ms, (unsigned long)frames,
+                 (unsigned long)(fsum / frames / 1000ull),
+                 (unsigned long)(fmax / 1000ull),
+                 (unsigned long)(ssum / frames / 1000ull),
+                 (unsigned long)(psum / frames / 1000ull),
+                 (unsigned long)(lsum / frames / 1000ull),
+                 (unsigned long)(locks / frames),
+                 (unsigned long)(draws / frames));
+        y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
+    }
+    return 0;
+}
+
+static void on_present(unsigned long long t0, unsigned long long dur)
+{
+    stat_lock();
+    if (g_last_present_t0 != 0) {
+        unsigned long long frame = t0 - g_last_present_t0;
+        g_frames++;
+        g_frame_sum += frame;
+        if (frame > g_frame_max) {
+            g_frame_max = frame;
+        }
+    }
+    g_last_present_t0 = t0;
+    g_submit_sum += dur;
+    g_present_sum += dur;
+    stat_unlock();
+
+    /* Started here rather than in DllMain to stay clear of the loader lock. */
+    if (InterlockedCompareExchange(&g_flusher_started, 1, 0) == 0) {
+        HANDLE th = CreateThread(NULL, 0, telemetry_flusher, NULL, 0, NULL);
+        if (th) {
+            CloseHandle(th);
+        } else {
+            InterlockedExchange(&g_flusher_started, 0);
+        }
+    }
+}
+
+/* ---- Device hooks ---- */
+
+#define PRESENT_HOOK(fn) \
+    static void *g_orig_##fn; \
+    static HRESULT WINAPI fn(void *self, const RECT *src, const RECT *dst, \
+                             HWND wnd, const void *dirty) \
+    { \
+        typedef HRESULT (WINAPI *fn##_pfn)(void *, const RECT *, const RECT *, \
+                                           HWND, const void *); \
+        unsigned long long t0 = y2k_rdtsc(); \
+        HRESULT hr = ((fn##_pfn)g_orig_##fn)(self, src, dst, wnd, dirty); \
+        on_present(t0, y2k_rdtsc() - t0); \
+        return hr; \
+    }
+
+#define SUBMIT_HOOK(fn, PARAMS, ARGS, DRAW) \
+    static void *g_orig_##fn; \
+    static HRESULT WINAPI fn PARAMS \
+    { \
+        typedef HRESULT (WINAPI *fn##_pfn) PARAMS; \
+        unsigned long long t0 = y2k_rdtsc(); \
+        HRESULT hr = ((fn##_pfn)g_orig_##fn) ARGS; \
+        add_submit(y2k_rdtsc() - t0, (DRAW)); \
+        return hr; \
+    }
+
+#define DP_PARAMS (void *self, UINT type, UINT start, UINT count)
+#define DP_ARGS (self, type, start, count)
+#define DPUP_PARAMS (void *self, UINT type, UINT count, const void *data, UINT stride)
+#define DPUP_ARGS (self, type, count, data, stride)
+#define DIPUP_PARAMS (void *self, UINT type, UINT minv, UINT numv, UINT count, \
+                      const void *idx, UINT idxfmt, const void *vdata, UINT stride)
+#define DIPUP_ARGS (self, type, minv, numv, count, idx, idxfmt, vdata, stride)
+#define SETTEX_PARAMS (void *self, DWORD stage, void *tex)
+#define SETTEX_ARGS (self, stage, tex)
+#define SETRS_PARAMS (void *self, UINT state, DWORD value)
+#define SETRS_ARGS (self, state, value)
+
+PRESENT_HOOK(hook_D9Present)
+SUBMIT_HOOK(hook_D9DrawPrimitive, DP_PARAMS, DP_ARGS, 1)
+SUBMIT_HOOK(hook_D9DrawIndexedPrimitive,
+            (void *self, UINT type, INT base, UINT minv, UINT numv, UINT start, UINT count),
+            (self, type, base, minv, numv, start, count), 1)
+SUBMIT_HOOK(hook_D9DrawPrimitiveUP, DPUP_PARAMS, DPUP_ARGS, 1)
+SUBMIT_HOOK(hook_D9DrawIndexedPrimitiveUP, DIPUP_PARAMS, DIPUP_ARGS, 1)
+SUBMIT_HOOK(hook_D9SetTexture, SETTEX_PARAMS, SETTEX_ARGS, 0)
+SUBMIT_HOOK(hook_D9SetRenderState, SETRS_PARAMS, SETRS_ARGS, 0)
+
+PRESENT_HOOK(hook_D8Present)
+SUBMIT_HOOK(hook_D8DrawPrimitive, DP_PARAMS, DP_ARGS, 1)
+SUBMIT_HOOK(hook_D8DrawIndexedPrimitive,
+            (void *self, UINT type, UINT minv, UINT numv, UINT start, UINT count),
+            (self, type, minv, numv, start, count), 1)
+SUBMIT_HOOK(hook_D8DrawPrimitiveUP, DPUP_PARAMS, DPUP_ARGS, 1)
+SUBMIT_HOOK(hook_D8DrawIndexedPrimitiveUP, DIPUP_PARAMS, DIPUP_ARGS, 1)
+SUBMIT_HOOK(hook_D8SetTexture, SETTEX_PARAMS, SETTEX_ARGS, 0)
+SUBMIT_HOOK(hook_D8SetRenderState, SETRS_PARAMS, SETRS_ARGS, 0)
+
+#define DEV_PATCH(slot, fn) { (slot), (void *)(fn), &g_orig_##fn }
+
+/* IDirect3DDevice9 vtable slots (verified against MinGW d3d9.h). */
+static const Y2KSlotPatch g_dev9_patch[] = {
+    DEV_PATCH(17, hook_D9Present),
+    DEV_PATCH(23, hook_D9CreateTexture),
+    DEV_PATCH(26, hook_D9CreateVB),
+    DEV_PATCH(27, hook_D9CreateIB),
+    DEV_PATCH(28, hook_D9CreateRT),
+    DEV_PATCH(36, hook_D9CreateOffscreen),
+    DEV_PATCH(57, hook_D9SetRenderState),
+    DEV_PATCH(65, hook_D9SetTexture),
+    DEV_PATCH(81, hook_D9DrawPrimitive),
+    DEV_PATCH(82, hook_D9DrawIndexedPrimitive),
+    DEV_PATCH(83, hook_D9DrawPrimitiveUP),
+    DEV_PATCH(84, hook_D9DrawIndexedPrimitiveUP),
+};
+
+/* IDirect3DDevice8 vtable slots (verified against MinGW d3d8.h). */
+static const Y2KSlotPatch g_dev8_patch[] = {
+    DEV_PATCH(15, hook_D8Present),
+    DEV_PATCH(20, hook_D8CreateTexture),
+    DEV_PATCH(23, hook_D8CreateVB),
+    DEV_PATCH(24, hook_D8CreateIB),
+    DEV_PATCH(25, hook_D8CreateRT),
+    DEV_PATCH(50, hook_D8SetRenderState),
+    DEV_PATCH(61, hook_D8SetTexture),
+    DEV_PATCH(70, hook_D8DrawPrimitive),
+    DEV_PATCH(71, hook_D8DrawIndexedPrimitive),
+    DEV_PATCH(72, hook_D8DrawPrimitiveUP),
+    DEV_PATCH(73, hook_D8DrawIndexedPrimitiveUP),
+};
+
+static void patch_device(void *dev, const Y2KSlotPatch *tbl, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) {
+        y2kbox_patch_vtable_slot(dev, tbl[i].slot, tbl[i].hook, tbl[i].orig);
+    }
+}
+
+/* ---- CreateDevice hooks ---- */
+
+#define CREATEDEV_HOOK(fn, API, TBL) \
+    static void *g_orig_##fn; \
+    static HRESULT WINAPI fn(void *self, UINT adapter, UINT type, HWND wnd, \
+                             DWORD behavior, void *pp, void **out) \
+    { \
+        typedef HRESULT (WINAPI *fn##_pfn)(void *, UINT, UINT, HWND, DWORD, \
+                                           void *, void **); \
+        HRESULT hr = ((fn##_pfn)g_orig_##fn)(self, adapter, type, wnd, behavior, \
+                                             pp, out); \
+        if (SUCCEEDED(hr) && out && *out) { \
+            g_api = (API); \
+            g_behavior = behavior; \
+            patch_device(*out, TBL, sizeof(TBL) / sizeof(TBL[0])); \
+        } \
+        return hr; \
+    }
+
+CREATEDEV_HOOK(hook_D9CreateDevice, "d3d9", g_dev9_patch)
+CREATEDEV_HOOK(hook_D8CreateDevice, "d3d8", g_dev8_patch)
+
+/* ---- Enable gate ---- */
+
+static void capture_exe_name(void)
+{
+    char path[MAX_PATH];
+    const char *base;
+    size_t i;
+
+    if (GetModuleFileNameA(NULL, path, sizeof(path)) == 0) {
+        return;
+    }
+    path[sizeof(path) - 1] = '\0';
+    base = strrchr(path, '\\');
+    base = base ? (base + 1) : path;
+    for (i = 0; base[i] && i < sizeof(g_exe_name) - 1; i++) {
+        unsigned char c = (unsigned char)base[i];
+        g_exe_name[i] = (c > ' ' && c < 0x7F) ? (char)c : '_';
+    }
+    g_exe_name[i] = '\0';
+}
+
+int y2kbox_d3d_perf_enabled(void)
+{
+    LONG st = InterlockedCompareExchange(&g_enabled_state, 0, 0);
+
+    if (st == 0) {
+        char reply[64];
+        DWORD attrs;
+
+        /* An explicit host value wins; the file is only a fallback. */
+        if (y2kbox_vmport_rpci(Y2KBOX_TELEM_GUESTINFO, reply, sizeof(reply)) &&
+            reply[0] == '1' && reply[1] == ' ' &&
+            (reply[2] == '0' || reply[2] == '1')) {
+            st = (reply[2] == '1') ? 2 : 1;
+        } else {
+            attrs = GetFileAttributesA(Y2KBOX_TELEM_FLAG_PATH);
+            st = (attrs != INVALID_FILE_ATTRIBUTES &&
+                  !(attrs & FILE_ATTRIBUTE_DIRECTORY)) ? 2 : 1;
+        }
+        if (st == 2) {
+            capture_exe_name();
+        }
+        InterlockedExchange(&g_enabled_state, st);
+    }
+    return st == 2;
+}
+
+/* IDirect3D9::CreateDevice = slot 16, IDirect3D8::CreateDevice = slot 15. */
+void y2kbox_d3d_perf_attach_d3d9(void *d3d9_obj)
+{
+    if (d3d9_obj && y2kbox_d3d_perf_enabled()) {
+        y2kbox_patch_vtable_slot(d3d9_obj, 16, (void *)hook_D9CreateDevice,
+                                 &g_orig_hook_D9CreateDevice);
+    }
+}
+
+void y2kbox_d3d_perf_attach_d3d8(void *d3d8_obj)
+{
+    if (d3d8_obj && y2kbox_d3d_perf_enabled()) {
+        y2kbox_patch_vtable_slot(d3d8_obj, 15, (void *)hook_D8CreateDevice,
+                                 &g_orig_hook_D8CreateDevice);
+    }
+}
