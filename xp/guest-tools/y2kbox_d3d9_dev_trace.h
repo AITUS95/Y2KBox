@@ -12,5 +12,7 @@
 #include "y2kbox_gpu_patch.h"
 
 void y2kbox_d3d9_trace_attach_device(void *d3d9_dev);
+void y2kbox_d3d9_trace_log_validate(
+    HRESULT orig_hr, HRESULT final_hr, const DWORD *num_passes);
 
 #endif /* Y2KBOX_D3D9_DEV_TRACE_H */

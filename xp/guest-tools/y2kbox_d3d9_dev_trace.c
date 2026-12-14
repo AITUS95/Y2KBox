@@ -54,7 +54,6 @@ typedef HRESULT (WINAPI *PFN_Dev_CreateOffscreen)(
     void *, UINT, UINT, UINT, UINT, void **, HANDLE *);
 typedef HRESULT (WINAPI *PFN_Dev_SetRT)(void *, DWORD, void *);
 typedef HRESULT (WINAPI *PFN_Dev_SetDS)(void *, void *);
-typedef HRESULT (WINAPI *PFN_Dev_Validate)(void *, DWORD *);
 typedef HRESULT (WINAPI *PFN_Dev_SetSWVP)(void *, BOOL);
 typedef HRESULT (WINAPI *PFN_Dev_DrawPrim)(void *, UINT, UINT, UINT);
 typedef HRESULT (WINAPI *PFN_Dev_DrawIdxPrim)(
@@ -77,7 +76,6 @@ static void *g_orig_StretchRect = NULL;
 static void *g_orig_CreateOffscreen = NULL;
 static void *g_orig_SetRT = NULL;
 static void *g_orig_SetDS = NULL;
-static void *g_orig_Validate = NULL;
 static void *g_orig_SetSWVP = NULL;
 static void *g_orig_DrawPrim = NULL;
 static void *g_orig_DrawIdxPrim = NULL;
@@ -394,18 +392,28 @@ static HRESULT WINAPI hook_Dev_SetDS(void *self, void *surf)
     return hr;
 }
 
-static HRESULT WINAPI hook_Dev_Validate(void *self, DWORD *num_passes)
+void y2kbox_d3d9_trace_log_validate(
+    HRESULT orig_hr, HRESULT final_hr, const DWORD *num_passes)
 {
-    PFN_Dev_Validate orig = (PFN_Dev_Validate)g_orig_Validate;
-    HRESULT hr = orig ? orig(self, num_passes) : E_FAIL;
-    if (FAILED(hr) && InterlockedIncrement(&g_cnt_Validate) <= Y2K_DEV_FAIL_CAP) {
+    if (!y2kbox_d3d9_trace_enabled()) {
+        return;
+    }
+    if (FAILED(orig_hr) && InterlockedIncrement(&g_cnt_Validate) <= Y2K_DEV_FAIL_CAP) {
         char buf[160];
-        snprintf(buf, sizeof(buf),
-                 "Dev::ValidateDevice FAIL(passes=%lu) -> 0x%08lX",
-                 num_passes ? (unsigned long)*num_passes : 0ul, (unsigned long)(DWORD)hr);
+        if (SUCCEEDED(final_hr)) {
+            snprintf(buf, sizeof(buf),
+                     "Dev::ValidateDevice SHIM(orig=0x%08lX -> 0x%08lX passes=%lu)",
+                     (unsigned long)(DWORD)orig_hr,
+                     (unsigned long)(DWORD)final_hr,
+                     num_passes ? (unsigned long)*num_passes : 0ul);
+        } else {
+            snprintf(buf, sizeof(buf),
+                     "Dev::ValidateDevice FAIL(passes=%lu) -> 0x%08lX",
+                     num_passes ? (unsigned long)*num_passes : 0ul,
+                     (unsigned long)(DWORD)final_hr);
+        }
         y2kbox_d3d9_trace_write(buf);
     }
-    return hr;
 }
 
 static HRESULT WINAPI hook_Dev_SetSWVP(void *self, BOOL sw)
@@ -573,7 +581,6 @@ void y2kbox_d3d9_trace_attach_device(void *d3d9_dev)
     y2kbox_patch_vtable_slot(d3d9_dev, 36, (void *)hook_Dev_CreateOffscreen, &g_orig_CreateOffscreen);
     y2kbox_patch_vtable_slot(d3d9_dev, 37, (void *)hook_Dev_SetRT, &g_orig_SetRT);
     y2kbox_patch_vtable_slot(d3d9_dev, 39, (void *)hook_Dev_SetDS, &g_orig_SetDS);
-    y2kbox_patch_vtable_slot(d3d9_dev, 70, (void *)hook_Dev_Validate, &g_orig_Validate);
     y2kbox_patch_vtable_slot(d3d9_dev, 77, (void *)hook_Dev_SetSWVP, &g_orig_SetSWVP);
     y2kbox_patch_vtable_slot(d3d9_dev, 81, (void *)hook_Dev_DrawPrim, &g_orig_DrawPrim);
     y2kbox_patch_vtable_slot(d3d9_dev, 82, (void *)hook_Dev_DrawIdxPrim, &g_orig_DrawIdxPrim);

@@ -7,7 +7,6 @@
  */
 
 #include "y2kbox_d3d9_trace.h"
-#include "y2kbox_d3d9_dev_trace.h"
 #include <stdio.h>
 
 #define Y2KBOX_TRACE_PATH "C:\\y2kbox_d3d9_trace.txt"
@@ -22,8 +21,6 @@ typedef HRESULT (WINAPI *PFN_D3D9_CheckDepth)(
     void *, UINT, UINT, UINT, UINT, UINT);
 typedef HRESULT (WINAPI *PFN_D3D9_GetCaps)(
     void *, UINT, UINT, void *);
-typedef HRESULT (WINAPI *PFN_D3D9_CreateDev)(
-    void *, UINT, UINT, HWND, DWORD, Y2K_D3DPRESENT_PARAMETERS *, void **);
 
 static volatile LONG g_trace_state = 0; /* 0 = unchecked, 1 = off, 2 = on */
 static void *g_orig_CheckDevType = NULL;
@@ -31,7 +28,6 @@ static void *g_orig_CheckDevFmt = NULL;
 static void *g_orig_CheckDevMS = NULL;
 static void *g_orig_CheckDepth = NULL;
 static void *g_orig_GetCaps = NULL;
-static void *g_orig_CreateDev = NULL;
 
 int y2kbox_d3d9_trace_enabled(void)
 {
@@ -177,13 +173,14 @@ static HRESULT WINAPI hook_GetCaps(void *self, UINT adapter, UINT dev_type, void
     return hr;
 }
 
-static HRESULT WINAPI hook_CreateDev(
-    void *self, UINT adapter, UINT dev_type, HWND focus_wnd, DWORD behavior,
-    Y2K_D3DPRESENT_PARAMETERS *pp, void **out_dev)
+void y2kbox_d3d9_trace_log_create_device(
+    UINT adapter, UINT dev_type, DWORD behavior,
+    const Y2K_D3DPRESENT_PARAMETERS *pp, HRESULT hr)
 {
-    PFN_D3D9_CreateDev orig = (PFN_D3D9_CreateDev)g_orig_CreateDev;
-    HRESULT hr = orig ? orig(self, adapter, dev_type, focus_wnd, behavior, pp, out_dev) : E_FAIL;
     char buf[384];
+    if (!y2kbox_d3d9_trace_enabled()) {
+        return;
+    }
     if (pp) {
         snprintf(buf, sizeof(buf),
                  "CreateDevice(ad=%u type=%u beh=0x%lX %ux%u fmt=%u cnt=%u ms=%u/%lu "
@@ -203,10 +200,6 @@ static HRESULT WINAPI hook_CreateDev(
                  (unsigned long)hr);
     }
     y2kbox_d3d9_trace_write(buf);
-    if (SUCCEEDED(hr) && out_dev && *out_dev) {
-        y2kbox_d3d9_trace_attach_device(*out_dev);
-    }
-    return hr;
 }
 
 void y2kbox_d3d9_trace_attach_d3d9(void *d3d9_obj)
@@ -219,5 +212,4 @@ void y2kbox_d3d9_trace_attach_d3d9(void *d3d9_obj)
     y2kbox_patch_vtable_slot(d3d9_obj, 11, (void *)hook_CheckDevMS, &g_orig_CheckDevMS);
     y2kbox_patch_vtable_slot(d3d9_obj, 12, (void *)hook_CheckDepth, &g_orig_CheckDepth);
     y2kbox_patch_vtable_slot(d3d9_obj, 14, (void *)hook_GetCaps, &g_orig_GetCaps);
-    y2kbox_patch_vtable_slot(d3d9_obj, 16, (void *)hook_CreateDev, &g_orig_CreateDev);
 }
