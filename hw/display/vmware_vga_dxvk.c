@@ -4482,6 +4482,7 @@ bool vmsvga3d_dxvk_surface_materialize(
                     dxvk, surface, primary_desc, &primary)) {
                 return false;
             }
+            surface->d3d9_has_bounce = false;
         } else if ((primary_desc->usage &
                     VMSVGA3D_DXVK_D3DUSAGE_RENDERTARGET) != 0) {
             if (!vmsvga3d_dxvk_get_method(

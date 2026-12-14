@@ -3823,14 +3823,22 @@ static bool vmsvga3d_dxvk_materialize_surface_ex(
     }
 
     if (upload_cpu && (!before.resident || !compatible)) {
-        bool native_depth_fallback =
+        /* Native D3D9 CreateDepthStencilSurface targets (whether planned
+         * directly for non-texture/MSAA depth buffers or via INTZ surface
+         * fallback) have no SYSTEMMEM bounce surface and cannot be locked or
+         * populated via UpdateSurface.  Keep them resident without attempting
+         * a CPU-shadow upload that would immediately fail and evict them. */
+        bool native_depth_surface =
             use == VMSVGA3D_D3D9_RESOURCE_USE_DEPTH_TARGET &&
-            plan.has_surface_fallback && plan.surface_fallback.valid &&
             info.resource_type == VMSVGA3D_D3D9_HOST_RESOURCE_SURFACE &&
-            info.format == plan.surface_fallback.format &&
-            (info.usage & D3D9_USAGE_DEPTHSTENCIL) != 0;
+            (info.usage & D3D9_USAGE_DEPTHSTENCIL) != 0 &&
+            !info.has_bounce &&
+            ((plan.primary.resource_type == D3D9_RTYPE_SURFACE &&
+              info.format == plan.primary.format) ||
+             (plan.has_surface_fallback && plan.surface_fallback.valid &&
+              info.format == plan.surface_fallback.format));
 
-        if (native_depth_fallback) {
+        if (native_depth_surface) {
             return true;
         }
         if (surface->multisample_count > 1 &&
