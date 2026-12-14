@@ -347,6 +347,8 @@ typedef struct vmsvga3d_d3d9_surface_copy_plan_s {
     VMSVGA3DD3D9CopyFallback gpu_failure_fallback;
     bool cpu_fallback_allowed;
     bool create_destination_texture;
+    bool create_destination_depth_target;
+    bool create_destination_color_target;
     bool reject_volume_texture;
     bool require_identical_layout;
     bool flush_source;

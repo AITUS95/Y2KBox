@@ -7,6 +7,7 @@
  */
 
 #include "y2kbox_d3d9_trace.h"
+#include "y2kbox_d3d9_dev_trace.h"
 #include <stdio.h>
 
 #define Y2KBOX_TRACE_PATH "C:\\y2kbox_d3d9_trace.txt"
@@ -143,18 +144,36 @@ static HRESULT WINAPI hook_GetCaps(void *self, UINT adapter, UINT dev_type, void
 {
     PFN_D3D9_GetCaps orig = (PFN_D3D9_GetCaps)g_orig_GetCaps;
     HRESULT hr = orig ? orig(self, adapter, dev_type, caps) : E_FAIL;
-    char buf[256];
+    char buf[448];
     if (SUCCEEDED(hr) && caps) {
         const DWORD *dw = (const DWORD *)caps;
         snprintf(buf, sizeof(buf),
-                 "GetDeviceCaps(ad=%u type=%u) -> OK DevCaps=0x%08lX Misc=0x%08lX Rast=0x%08lX",
-                 adapter, dev_type, (unsigned long)dw[7], (unsigned long)dw[8],
-                 (unsigned long)dw[9]);
+                 "GetDeviceCaps(ad=%u type=%u) -> OK DevCaps=0x%08lX Misc=0x%08lX Rast=0x%08lX "
+                 "Tex=0x%08lX TexOp=0x%08lX MaxTex=%lux%lu Streams=%lu Stride=%lu",
+                 (unsigned)adapter, (unsigned)dev_type,
+                 (unsigned long)dw[7], (unsigned long)dw[8], (unsigned long)dw[9],
+                 (unsigned long)dw[15], (unsigned long)dw[36],
+                 (unsigned long)dw[22], (unsigned long)dw[23],
+                 (unsigned long)dw[47], (unsigned long)dw[48]);
+        y2kbox_d3d9_trace_write(buf);
+        snprintf(buf, sizeof(buf),
+                 "GetDeviceCaps2(ad=%u type=%u) VS=0x%08lX MaxVSC=%lu PS=0x%08lX "
+                 "Decl=0x%lX MRT=%lu SRFilt=0x%lX VS20=(0x%lX,%ld,%ld,%ld) "
+                 "PS20=(0x%lX,%ld,%ld,%ld,%ld) MaxInst=(%lu,%lu) Slots30=(%lu,%lu)",
+                 (unsigned)adapter, (unsigned)dev_type,
+                 (unsigned long)dw[49], (unsigned long)dw[50], (unsigned long)dw[51],
+                 (unsigned long)dw[59], (unsigned long)dw[60], (unsigned long)dw[61],
+                 (unsigned long)dw[62], (long)(INT)dw[63], (long)(INT)dw[64], (long)(INT)dw[65],
+                 (unsigned long)dw[66], (long)(INT)dw[67], (long)(INT)dw[68],
+                 (long)(INT)dw[69], (long)(INT)dw[70],
+                 (unsigned long)dw[72], (unsigned long)dw[73],
+                 (unsigned long)dw[74], (unsigned long)dw[75]);
+        y2kbox_d3d9_trace_write(buf);
     } else {
         snprintf(buf, sizeof(buf), "GetDeviceCaps(ad=%u type=%u) -> 0x%08lX",
-                 adapter, dev_type, (unsigned long)hr);
+                 (unsigned)adapter, (unsigned)dev_type, (unsigned long)hr);
+        y2kbox_d3d9_trace_write(buf);
     }
-    y2kbox_d3d9_trace_write(buf);
     return hr;
 }
 
@@ -169,19 +188,24 @@ static HRESULT WINAPI hook_CreateDev(
         snprintf(buf, sizeof(buf),
                  "CreateDevice(ad=%u type=%u beh=0x%lX %ux%u fmt=%u cnt=%u ms=%u/%lu "
                  "swap=%u win=%d ds=%d/%u flg=0x%lX hz=%u pi=0x%X) -> 0x%08lX",
-                 adapter, dev_type, (unsigned long)behavior,
-                 pp->BackBufferWidth, pp->BackBufferHeight, pp->BackBufferFormat,
-                 pp->BackBufferCount, pp->MultiSampleType, (unsigned long)pp->MultiSampleQuality,
-                 pp->SwapEffect, (int)pp->Windowed, (int)pp->EnableAutoDepthStencil,
-                 pp->AutoDepthStencilFormat, (unsigned long)pp->Flags,
-                 pp->FullScreen_RefreshRateInHz, pp->PresentationInterval,
-                 (unsigned long)hr);
+                 (unsigned)adapter, (unsigned)dev_type, (unsigned long)behavior,
+                 (unsigned)pp->BackBufferWidth, (unsigned)pp->BackBufferHeight,
+                 (unsigned)pp->BackBufferFormat, (unsigned)pp->BackBufferCount,
+                 (unsigned)pp->MultiSampleType, (unsigned long)pp->MultiSampleQuality,
+                 (unsigned)pp->SwapEffect, (int)pp->Windowed,
+                 (int)pp->EnableAutoDepthStencil, (unsigned)pp->AutoDepthStencilFormat,
+                 (unsigned long)pp->Flags, (unsigned)pp->FullScreen_RefreshRateInHz,
+                 (unsigned)pp->PresentationInterval, (unsigned long)hr);
     } else {
         snprintf(buf, sizeof(buf),
                  "CreateDevice(ad=%u type=%u beh=0x%lX pp=NULL) -> 0x%08lX",
-                 adapter, dev_type, (unsigned long)behavior, (unsigned long)hr);
+                 (unsigned)adapter, (unsigned)dev_type, (unsigned long)behavior,
+                 (unsigned long)hr);
     }
     y2kbox_d3d9_trace_write(buf);
+    if (SUCCEEDED(hr) && out_dev && *out_dev) {
+        y2kbox_d3d9_trace_attach_device(*out_dev);
+    }
     return hr;
 }
 

@@ -1055,6 +1055,7 @@ bool vmsvga3d_d3d9_resource_plan(
                                    D3D9_USAGE_DEPTHSTENCIL,
                                    plan->actual_format, false);
         if (caps->supports_intz && ms == 0 &&
+            (plan->normalized_surface_flags & SVGA3D_SURFACE_HINT_TEXTURE) &&
             vmsvga3d_d3d9_depth_format(plan->actual_format)) {
             vmsvga3d_d3d9_texture_plan(surface, plan);
             plan->use = use;
@@ -1970,10 +1971,17 @@ bool vmsvga3d_d3d9_surface_copy_plan(
     source_gpu = source->resident;
     destination_gpu = destination->resident;
 
-    if (source_gpu && !destination_gpu &&
-        (destination->surface_flags & SVGA3D_SURFACE_HINT_TEXTURE)) {
-        plan->create_destination_texture = true;
-        destination_gpu = true;
+    if (source_gpu && !destination_gpu) {
+        if (destination->surface_flags & SVGA3D_SURFACE_HINT_DEPTHSTENCIL) {
+            plan->create_destination_depth_target = true;
+            destination_gpu = true;
+        } else if (destination->surface_flags & SVGA3D_SURFACE_HINT_TEXTURE) {
+            plan->create_destination_texture = true;
+            destination_gpu = true;
+        } else if (destination->surface_flags & SVGA3D_SURFACE_HINT_RENDERTARGET) {
+            plan->create_destination_color_target = true;
+            destination_gpu = true;
+        }
     }
 
     if (source_gpu && destination_gpu) {
@@ -6623,9 +6631,23 @@ VMSVGA3DD3D9AccelResult vmsvga3d_d3d9_runtime_surface_copy(
         return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
     }
 
-    if (plan->create_destination_texture && !destination_info.resident &&
-        !vmsvga3d_dxvk_materialize_texture(s, destination)) {
-        return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
+    if (!destination_info.resident) {
+        if (plan->create_destination_depth_target) {
+            if (!vmsvga3d_dxvk_materialize_surface(
+                    s, destination, VMSVGA3D_D3D9_RESOURCE_USE_DEPTH_TARGET,
+                    false)) {
+                return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
+            }
+        } else if (plan->create_destination_color_target) {
+            if (!vmsvga3d_dxvk_materialize_surface(
+                    s, destination, VMSVGA3D_D3D9_RESOURCE_USE_COLOR_TARGET,
+                    true)) {
+                return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
+            }
+        } else if (plan->create_destination_texture &&
+                   !vmsvga3d_dxvk_materialize_texture(s, destination)) {
+            return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
+        }
     }
 
     if (!vmsvga3d_d3d9_transfer_surface_info(s, source, &source_info) ||
@@ -6650,6 +6672,12 @@ VMSVGA3DD3D9AccelResult vmsvga3d_d3d9_runtime_surface_copy(
         SVGA3dCopyBox clipped;
         VMSVGA3DD3D9Rect source_rect;
         VMSVGA3DD3D9Rect destination_rect;
+        const VMSVGA3DD3D9Rect *src_rect_ptr = NULL;
+        const VMSVGA3DD3D9Rect *dst_rect_ptr = NULL;
+        bool depth_copy =
+            ((source_info.usage | destination_info.usage) &
+             D3D9_USAGE_DEPTHSTENCIL) != 0;
+        bool full_surface_copy;
 
         vmsvga3d_clip_surface_copy_box(&boxes[i], &source_image->size,
                                        &destination_image->size, &clipped);
@@ -6662,17 +6690,29 @@ VMSVGA3DD3D9AccelResult vmsvga3d_d3d9_runtime_surface_copy(
             return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
         }
 
-        if (!vmsvga3d_dxvk_box_rect(clipped.srcx, clipped.srcy, clipped.w,
-                                     clipped.h, &source_rect) ||
-            !vmsvga3d_dxvk_box_rect(clipped.x, clipped.y, clipped.w, clipped.h,
-                                     &destination_rect)) {
-            return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
+        full_surface_copy =
+            clipped.srcx == 0 && clipped.srcy == 0 &&
+            clipped.x == 0 && clipped.y == 0 &&
+            clipped.w == source_image->size.width &&
+            clipped.h == source_image->size.height &&
+            clipped.w == destination_image->size.width &&
+            clipped.h == destination_image->size.height;
+
+        if (!(depth_copy && full_surface_copy)) {
+            if (!vmsvga3d_dxvk_box_rect(clipped.srcx, clipped.srcy, clipped.w,
+                                         clipped.h, &source_rect) ||
+                !vmsvga3d_dxvk_box_rect(clipped.x, clipped.y, clipped.w,
+                                         clipped.h, &destination_rect)) {
+                return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
+            }
+            src_rect_ptr = &source_rect;
+            dst_rect_ptr = &destination_rect;
         }
 
         if (!vmsvga3d_dxvk_surface_stretch_rect(
-                s->dxvk, source->dxvk_surface, source_level, &source_rect,
-                destination->dxvk_surface, destination_level, &destination_rect,
-                plan->stretch_filter)) {
+                s->dxvk, source->dxvk_surface, source_level, src_rect_ptr,
+                destination->dxvk_surface, destination_level, dst_rect_ptr,
+                depth_copy ? 0u /* D3DTEXF_NONE */ : plan->stretch_filter)) {
             return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
         }
     }
@@ -6903,21 +6943,47 @@ VMSVGA3DD3D9AccelResult vmsvga3d_d3d9_runtime_stretch_blt(
         return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
     }
 
-    if (!vmsvga3d_dxvk_surface_stretch_rect(
-            s->dxvk, source->dxvk_surface, source_level, &source_rect,
-            destination->dxvk_surface, destination_level, &destination_rect,
-            plan->filter)) {
-        /* Adapter support is only a hint.  Retry a rejected native video
-         * blit with the existing CPU conversion and RGB resource path. */
-        if (!vmsvga3d_video_yuv(source->format) ||
-            source_info.format != vmsvga3d_d3d9_surface_format(source->format) ||
-            !vmsvga3d_dxvk_materialize_surface_ex(
-                s, source, VMSVGA3D_D3D9_RESOURCE_USE_TEXTURE, true, false) ||
-            !vmsvga3d_dxvk_surface_stretch_rect(
-                s->dxvk, source->dxvk_surface, source_level, &source_rect,
-                destination->dxvk_surface, destination_level,
-                &destination_rect, plan->filter)) {
-            return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
+    {
+        bool depth_copy =
+            ((source_info.usage | destination_info.usage) &
+             D3D9_USAGE_DEPTHSTENCIL) != 0;
+        bool full_surface_copy =
+            source_box.x == 0 && source_box.y == 0 &&
+            destination_box.x == 0 && destination_box.y == 0 &&
+            source_box.w == source_image->size.width &&
+            source_box.h == source_image->size.height &&
+            destination_box.w == destination_image->size.width &&
+            destination_box.h == destination_image->size.height &&
+            source_box.w == destination_box.w &&
+            source_box.h == destination_box.h;
+        const VMSVGA3DD3D9Rect *src_rect_ptr = &source_rect;
+        const VMSVGA3DD3D9Rect *dst_rect_ptr = &destination_rect;
+        uint32_t filter = plan->filter;
+
+        if (depth_copy && full_surface_copy) {
+            src_rect_ptr = NULL;
+            dst_rect_ptr = NULL;
+            filter = 0u; /* D3DTEXF_NONE */
+        }
+
+        if (!vmsvga3d_dxvk_surface_stretch_rect(
+                s->dxvk, source->dxvk_surface, source_level, src_rect_ptr,
+                destination->dxvk_surface, destination_level, dst_rect_ptr,
+                filter)) {
+            /* Adapter support is only a hint.  Retry a rejected native video
+             * blit with the existing CPU conversion and RGB resource path. */
+            if (!vmsvga3d_video_yuv(source->format) ||
+                source_info.format !=
+                    vmsvga3d_d3d9_surface_format(source->format) ||
+                !vmsvga3d_dxvk_materialize_surface_ex(
+                    s, source, VMSVGA3D_D3D9_RESOURCE_USE_TEXTURE, true,
+                    false) ||
+                !vmsvga3d_dxvk_surface_stretch_rect(
+                    s->dxvk, source->dxvk_surface, source_level, src_rect_ptr,
+                    destination->dxvk_surface, destination_level, dst_rect_ptr,
+                    filter)) {
+                return VMSVGA3D_D3D9_ACCEL_UNAVAILABLE;
+            }
         }
     }
 

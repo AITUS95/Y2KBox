@@ -17827,6 +17827,19 @@ bool vmsvga3d_dxvk_surface_stretch_rect(
                           destination_surface, destination_rect, filter);
 
     success = vmsvga3d_dxvk_succeeded(result);
+    if (!success) {
+        VMVGA_TRACE_LOCAL(
+            VMVGA_TRACE_3D,
+            "D3D9-STRETCHRECT result=FAIL src=%u:%u(kind=%u fmt=%u usage=0x%08x) "
+            "dst=%u:%u(kind=%u fmt=%u usage=0x%08x) rects=%u filter=%u hr=0x%08x",
+            source->sid, source_level, source->d3d9_resource_type,
+            source->d3d9_format, source->d3d9_usage,
+            destination->sid, destination_level,
+            destination->d3d9_resource_type, destination->d3d9_format,
+            destination->d3d9_usage,
+            (source_rect != NULL || destination_rect != NULL) ? 1u : 0u,
+            filter, (uint32_t)result);
+    }
 
 out:
     if (destination_surface != NULL) {

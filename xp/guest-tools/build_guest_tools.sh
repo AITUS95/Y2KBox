@@ -29,6 +29,7 @@ echo "[guest-tools] Compiling y2kbox_gpu.dll with $CC..."
     "$SCRIPT_DIR/y2kbox_gpu.c" \
     "$SCRIPT_DIR/y2kbox_gpu_patch.c" \
     "$SCRIPT_DIR/y2kbox_d3d9_trace.c" \
+    "$SCRIPT_DIR/y2kbox_d3d9_dev_trace.c" \
     "$SCRIPT_DIR/y2kbox_vmport_client.c" \
     -lkernel32 -luser32
 
