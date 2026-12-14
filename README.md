@@ -161,7 +161,7 @@ The practical limitations were often **performance and memory**, not simply API 
 
 For now, Y2KBox is concentrating on making the **Windows XP experience** fast, compatible, and easy to preserve. The Vista-era context helps explain the wider period we care about, but it does not change the current guest OS or graphics target.
 
-Further reading: [Stormrise's announced DX10-only requirement](https://www.shacknews.com/article/57505/stormrise-pc-to-require-directx), [the Direct3D 10-exclusive games list](https://www.pcgamingwiki.com/wiki/List_of_Direct3D_10_games), and [Intel's Windows Vista graphics requirements summary](https://www.intel.com/content/www/us/en/support/graphics-drivers/000005550.html).
+Further reading: [Stormrise's announced DX10-only requirement](https://www.shacknews.com/article/57505/stormrise-pc-to-require-directx), [the Direct3D 10-exclusive games list](https://www.pcgamingwiki.com/wiki/List_of_Direct3D_10_games).
 
 ### Which display device and output does Y2KBox use?
 
