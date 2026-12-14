@@ -145,24 +145,6 @@ For a floppy-based title, use:
 - **Linux:** KVM is mandatory, and the user must have permission to access `/dev/kvm`. There is no supported Linux TCG fallback. Because guest VMware SVGA/vmport backdoor calls go through KVM, enable the host kernel parameter `kvm.enable_vmware_backdoor=1` (for example, add `options kvm enable_vmware_backdoor=1` to `/etc/modprobe.d/kvm.conf` and reload `kvm` / reboot; verify with `cat /sys/module/kvm/parameters/enable_vmware_backdoor`).
 
 
-### What about Windows Vista?
-
-Windows Vista — including the **Frutiger Aero** look and feel, and the early-to-mid Vista-era 32-bit gaming period — is within Y2KBox's broader historical interest. You can think of the project's wider era of interest as extending roughly through **2009**. For now, however, **our active development target remains Windows XP**; Vista is not a supported guest configuration or a promise of future support.
-
-The graphics requirements of the late-2000s PC game library are one reason this era remains interesting. Direct3D 10 and Shader Model 4.0 arrived with Vista, but they did not immediately replace Direct3D 9.0c. Many games offered a Direct3D 10 renderer or extra DX10-only visual effects while retaining a Direct3D 9 path. A Vista 32-bit system with a Direct3D 9.0c / Shader Model 3.0 graphics card could therefore run a very large share of games from the period, even if it missed some higher-end effects or settings.
-
-There were notable exceptions. **Stormrise** (2009) was explicitly designed as a Vista- and DirectX 10-only game, with no DirectX 9 fallback. **Shattered Horizon** (November 2009) was another Direct3D 10-exclusive release. By contrast, **Just Cause 2** arrived in March 2010 and required DirectX 10 hardware, marking a clearer shift beyond the period discussed here. These examples are a better way to describe the boundary than to claim that every late-2000s game supported Shader Model 3.0.
-
-Some early **Games for Windows – LIVE** releases, notably **Halo 2** and **Shadowrun** (2007), were advertised as Vista-exclusive. Their restrictions were tied to the operating system rather than a requirement for Direct3D 10-class graphics hardware; they used Direct3D 9-era rendering capabilities. In other words, a Vista-only label did not automatically mean a DX10 GPU was required.
-
-Vista's **Aero** desktop also did not require a Shader Model 4.0 card. Microsoft's Vista Premium graphics guidance called for DirectX 9 graphics, a WDDM driver, and hardware Pixel Shader 2.0 support. A suitable GeForce 6/7- or Radeon X1000-era card could therefore provide an Aero-capable desktop while remaining limited to Shader Model 3.0 for games. Actual driver availability and game compatibility still depended on the specific GPU and its Vista driver.
-
-The practical limitations were often **performance and memory**, not simply API support. Newer games could push older SM3 cards hard, and Vista 32-bit's 4 GiB physical address-space ceiling meant that hardware memory mappings reduced the amount of system RAM Windows could use. A high-VRAM graphics card alongside 3–4 GiB of installed RAM could make that trade-off more noticeable.
-
-For now, Y2KBox is concentrating on making the **Windows XP experience** fast, compatible, and easy to preserve. The Vista-era context helps explain the wider period we care about, but it does not change the current guest OS or graphics target.
-
-Further reading: [Stormrise's announced DX10-only requirement](https://www.shacknews.com/article/57505/stormrise-pc-to-require-directx), [the Direct3D 10-exclusive games list](https://www.pcgamingwiki.com/wiki/List_of_Direct3D_10_games).
-
 ### Which display device and output does Y2KBox use?
 
 - `vmvga` (VMware SVGA II + SVGA3D, with `vgabios-vmware.bin`) is the default display device with **128 MiB framebuffer VRAM** plus a separate **512 MiB 3D surface-memory budget**, with full Windows XP hardware acceleration. The framebuffer size is the local VRAM exposed through BAR1; the surface-memory budget is separate and is not additional `dxdiag` dedicated/display memory. The 32-bit Windows XP VMware XPDM driver (`vmx_svga.sys` 12.01.08) reports at most **128 MiB** of adapter VRAM (`SVGA_VRAM_MAX_SIZE`).
@@ -283,3 +265,21 @@ Y2KBox aims to spare users from having to solve the same compatibility problems 
 The goal is to provide a complete **Windows XP experience in a box**: an SSE2-capable x86 environment with VMware SVGA/SVGA3D and the graphics capabilities associated with the era, including **Direct3D 8.1 and Direct3D 9.0c**. The longer-term vision is to make using it as straightforward as a modern emulator such as PCSX2: launch it, configure the guest once, and get on with the experience.
 
 Ultimately, Y2KBox is about making the Windows XP and Y2K-era software experience **portable, maintainable, and accessible**—so preservationists can spend less time repairing the environment and more time preserving, exploring, and enjoying the software itself.
+
+### What about Windows Vista?
+
+Windows Vista — including the **Frutiger Aero** look and feel, and the early-to-mid Vista-era 32-bit gaming period — is within Y2KBox's broader historical interest. You can think of the project's wider era of interest as extending roughly through **2009**. For now, however, **our active development target remains Windows XP**; Vista is not a supported guest configuration or a promise of future support.
+
+The graphics requirements of the late-2000s PC game library are one reason this era remains interesting. Direct3D 10 and Shader Model 4.0 arrived with Vista, but they did not immediately replace Direct3D 9.0c. Many games offered a Direct3D 10 renderer or extra DX10-only visual effects while retaining a Direct3D 9 path. A Vista 32-bit system with a Direct3D 9.0c / Shader Model 3.0 graphics card could therefore run a very large share of games from the period, even if it missed some higher-end effects or settings.
+
+There were notable exceptions. **Stormrise** (2009) was explicitly designed as a Vista- and DirectX 10-only game, with no DirectX 9 fallback. **Shattered Horizon** (November 2009) was another Direct3D 10-exclusive release. By contrast, **Just Cause 2** arrived in March 2010 and required DirectX 10 hardware, marking a clearer shift beyond the period discussed here. These examples are a better way to describe the boundary than to claim that every late-2000s game supported Shader Model 3.0.
+
+Some early **Games for Windows – LIVE** releases, notably **Halo 2** and **Shadowrun** (2007), were advertised as Vista-exclusive. Their restrictions were tied to the operating system rather than a requirement for Direct3D 10-class graphics hardware; they used Direct3D 9-era rendering capabilities. In other words, a Vista-only label did not automatically mean a DX10 GPU was required.
+
+Vista's **Aero** desktop also did not require a Shader Model 4.0 card. Microsoft's Vista Premium graphics guidance called for DirectX 9 graphics, a WDDM driver, and hardware Pixel Shader 2.0 support. A suitable GeForce 6/7- or Radeon X1000-era card could therefore provide an Aero-capable desktop while remaining limited to Shader Model 3.0 for games. Actual driver availability and game compatibility still depended on the specific GPU and its Vista driver.
+
+The practical limitations were often **performance and memory**, not simply API support. Newer games could push older SM3 cards hard, and Vista 32-bit's 4 GiB physical address-space ceiling meant that hardware memory mappings reduced the amount of system RAM Windows could use. A high-VRAM graphics card alongside 3–4 GiB of installed RAM could make that trade-off more noticeable.
+
+For now, Y2KBox is concentrating on making the **Windows XP experience** fast, compatible, and easy to preserve. The Vista-era context helps explain the wider period we care about, but it does not change the current guest OS or graphics target.
+
+Further reading: [Stormrise's announced DX10-only requirement](https://www.shacknews.com/article/57505/stormrise-pc-to-require-directx), [the Direct3D 10-exclusive games list](https://www.pcgamingwiki.com/wiki/List_of_Direct3D_10_games).
