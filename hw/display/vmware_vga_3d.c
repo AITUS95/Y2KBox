@@ -21087,7 +21087,11 @@ static uint32_t vmsvga3d_devcap[SVGA3D_DEVCAP_MAX] = {
       [SVGA3D_DEVCAP_SURFACEFMT_R5G6B5] = 0x0018ec1f,
       [SVGA3D_DEVCAP_SURFACEFMT_LUMINANCE16] = 0x0000601f,
       [SVGA3D_DEVCAP_SURFACEFMT_LUMINANCE8_ALPHA8] = 0x00006007,
-      [SVGA3D_DEVCAP_SURFACEFMT_ALPHA8] = 0x0000601f,
+      /* Do not advertise D3DFMT_A8 as a legacy D3D9 render target
+       * (0x0000601f minus OFFSCREEN_RENDERTARGET | SAME_FORMAT_RENDERTARGET):
+       * XP-era GPUs did not support A8 RTs, and titles like The Sims 2 select
+       * a broken RGB-sampling A8 shadow path when A8 RT is advertised. */
+      [SVGA3D_DEVCAP_SURFACEFMT_ALPHA8] = 0x00006007,
       [SVGA3D_DEVCAP_SURFACEFMT_LUMINANCE8] = 0x0000601f,
       [SVGA3D_DEVCAP_SURFACEFMT_Z_D16] = 0x000040c5,
       [SVGA3D_DEVCAP_SURFACEFMT_Z_D24S8] = 0x000040c5,
