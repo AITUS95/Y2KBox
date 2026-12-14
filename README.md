@@ -278,7 +278,7 @@ Some early **Games for Windows – LIVE** releases, notably **Halo 2** and **Sha
 
 Vista's **Aero** desktop also did not require a Shader Model 4.0 card. Microsoft's Vista Premium graphics guidance called for DirectX 9 graphics, a WDDM driver, and hardware Pixel Shader 2.0 support. A suitable GeForce 6/7- or Radeon X1000-era card could therefore provide an Aero-capable desktop while remaining limited to Shader Model 3.0 for games. Actual driver availability and game compatibility still depended on the specific GPU and its Vista driver.
 
-The practical limitations were often **performance and memory**, not simply API support. Newer games could push older SM3 cards hard, and Vista 32-bit's 4 GiB physical address-space ceiling meant that hardware memory mappings reduced the amount of system RAM Windows could use. A high-VRAM graphics card alongside 3–4 GiB of installed RAM could make that trade-off more noticeable.
+The practical limitations were often **performance and memory**, not simply API support. Newer games could push older Shader Model 3.0 graphics cards hard, and demanding titles could also put pressure on the limited system memory available on 32-bit Vista systems.
 
 For now, Y2KBox is concentrating on making the **Windows XP experience** fast, compatible, and easy to preserve. The Vista-era context helps explain the wider period we care about, but it does not change the current guest OS or graphics target.
 
