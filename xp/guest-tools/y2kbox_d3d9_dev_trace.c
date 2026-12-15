@@ -12,11 +12,13 @@
 #include "y2kbox_d3d9_dev_trace.h"
 #include "y2kbox_d3d9_trace.h"
 #include <stdio.h>
+#include <string.h>
 
 #define Y2K_DEV_FAIL_CAP 64L
 #define Y2K_DEV_SHADER_FAIL_CAP 128L
 #define Y2K_DEV_SWVP_CAP 32L
 #define Y2K_DEV_SEEN_VER_CAP 16
+#define Y2K_DEV_SEEN_LIGHT_CAP 48
 
 typedef struct {
     WORD Stream;
@@ -28,6 +30,24 @@ typedef struct {
 } Y2K_D3DVERTEXELEMENT9;
 
 typedef char y2k_check_velem_size[(sizeof(Y2K_D3DVERTEXELEMENT9) == 8) ? 1 : -1];
+
+typedef struct {
+    DWORD Type;
+    float Diffuse[4];
+    float Specular[4];
+    float Ambient[4];
+    float Position[3];
+    float Direction[3];
+    float Range;
+    float Falloff;
+    float Attenuation0;
+    float Attenuation1;
+    float Attenuation2;
+    float Theta;
+    float Phi;
+} Y2K_D3DLIGHT9;
+
+typedef char y2k_check_light_size[(sizeof(Y2K_D3DLIGHT9) == 104) ? 1 : -1];
 
 typedef HRESULT (WINAPI *PFN_Dev_Reset)(void *, Y2K_D3DPRESENT_PARAMETERS *);
 typedef HRESULT (WINAPI *PFN_Dev_CreateTex)(
@@ -54,6 +74,7 @@ typedef HRESULT (WINAPI *PFN_Dev_CreateOffscreen)(
     void *, UINT, UINT, UINT, UINT, void **, HANDLE *);
 typedef HRESULT (WINAPI *PFN_Dev_SetRT)(void *, DWORD, void *);
 typedef HRESULT (WINAPI *PFN_Dev_SetDS)(void *, void *);
+typedef HRESULT (WINAPI *PFN_Dev_SetLight)(void *, DWORD, const Y2K_D3DLIGHT9 *);
 typedef HRESULT (WINAPI *PFN_Dev_SetSWVP)(void *, BOOL);
 typedef HRESULT (WINAPI *PFN_Dev_DrawPrim)(void *, UINT, UINT, UINT);
 typedef HRESULT (WINAPI *PFN_Dev_DrawIdxPrim)(
@@ -76,6 +97,7 @@ static void *g_orig_StretchRect = NULL;
 static void *g_orig_CreateOffscreen = NULL;
 static void *g_orig_SetRT = NULL;
 static void *g_orig_SetDS = NULL;
+static void *g_orig_SetLight = NULL;
 static void *g_orig_SetSWVP = NULL;
 static void *g_orig_DrawPrim = NULL;
 static void *g_orig_DrawIdxPrim = NULL;
@@ -106,16 +128,18 @@ static volatile LONG g_cnt_CreateVS_fail = 0;
 static volatile LONG g_cnt_CreatePS_fail = 0;
 
 static volatile LONG g_seen_vs_ver[Y2K_DEV_SEEN_VER_CAP];
+static volatile LONG g_cnt_SetLight_fail = 0;
 static volatile LONG g_seen_ps_ver[Y2K_DEV_SEEN_VER_CAP];
+static volatile LONG g_seen_light_sig[Y2K_DEV_SEEN_LIGHT_CAP];
 
-static int y2kbox_record_seen_version(volatile LONG *table, DWORD ver)
+static int y2kbox_record_seen_token(volatile LONG *table, int cap, DWORD tok)
 {
     int i;
-    LONG target = (LONG)ver;
+    LONG target = (LONG)tok;
     if (target == 0) {
         return 0;
     }
-    for (i = 0; i < Y2K_DEV_SEEN_VER_CAP; i++) {
+    for (i = 0; i < cap; i++) {
         LONG cur = InterlockedCompareExchange(&table[i], target, 0);
         if (cur == 0) {
             return 1;
@@ -125,6 +149,45 @@ static int y2kbox_record_seen_version(volatile LONG *table, DWORD ver)
         }
     }
     return 0;
+}
+
+static int y2kbox_record_seen_version(volatile LONG *table, DWORD ver)
+{
+    return y2kbox_record_seen_token(table, Y2K_DEV_SEEN_VER_CAP, ver);
+}
+
+static DWORD y2kbox_fnv1a_dword(DWORD h, DWORD v)
+{
+    int b;
+    for (b = 0; b < 4; b++) {
+        h ^= (v >> (b * 8)) & 0xFFu;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static DWORD y2kbox_float_bits(float f)
+{
+    DWORD bits = 0u;
+    memcpy(&bits, &f, sizeof(bits));
+    return bits;
+}
+
+static DWORD y2kbox_light_signature(const Y2K_D3DLIGHT9 *l)
+{
+    DWORD h = 2166136261u;
+    h = y2kbox_fnv1a_dword(h, l->Type);
+    h = y2kbox_fnv1a_dword(h, y2kbox_float_bits(l->Diffuse[0]));
+    h = y2kbox_fnv1a_dword(h, y2kbox_float_bits(l->Diffuse[1]));
+    h = y2kbox_fnv1a_dword(h, y2kbox_float_bits(l->Diffuse[2]));
+    h = y2kbox_fnv1a_dword(h, y2kbox_float_bits(l->Range));
+    h = y2kbox_fnv1a_dword(h, y2kbox_float_bits(l->Falloff));
+    h = y2kbox_fnv1a_dword(h, y2kbox_float_bits(l->Attenuation0));
+    h = y2kbox_fnv1a_dword(h, y2kbox_float_bits(l->Attenuation1));
+    h = y2kbox_fnv1a_dword(h, y2kbox_float_bits(l->Attenuation2));
+    h = y2kbox_fnv1a_dword(h, y2kbox_float_bits(l->Theta));
+    h = y2kbox_fnv1a_dword(h, y2kbox_float_bits(l->Phi));
+    return (h == 0u) ? 1u : h;
 }
 
 static unsigned y2kbox_shader_dwords(const DWORD *func)
@@ -416,6 +479,57 @@ void y2kbox_d3d9_trace_log_validate(
     }
 }
 
+static HRESULT WINAPI hook_Dev_SetLight(
+    void *self, DWORD index, const Y2K_D3DLIGHT9 *light)
+{
+    PFN_Dev_SetLight orig = (PFN_Dev_SetLight)g_orig_SetLight;
+    HRESULT hr = orig ? orig(self, index, light) : E_FAIL;
+    int should_log = 0;
+
+    if (FAILED(hr)) {
+        if (InterlockedIncrement(&g_cnt_SetLight_fail) <= Y2K_DEV_FAIL_CAP) {
+            should_log = 1;
+        }
+    } else if (light) {
+        DWORD sig = y2kbox_light_signature(light);
+        if (y2kbox_record_seen_token(g_seen_light_sig, Y2K_DEV_SEEN_LIGHT_CAP,
+                                     sig)) {
+            should_log = 1;
+        }
+    }
+
+    if (should_log) {
+        char buf[512];
+        if (light) {
+            snprintf(buf, sizeof(buf),
+                     "Dev::SetLight(idx=%lu type=%lu diff=%.5g,%.5g,%.5g "
+                     "spec=%.5g,%.5g,%.5g amb=%.5g,%.5g,%.5g "
+                     "pos=%.5g,%.5g,%.5g dir=%.5g,%.5g,%.5g "
+                     "range=%.7g falloff=%.7g att=%.7g,%.7g,%.7g "
+                     "theta=%.7g phi=%.7g) -> 0x%08lX",
+                     (unsigned long)index, (unsigned long)light->Type,
+                     (double)light->Diffuse[0], (double)light->Diffuse[1],
+                     (double)light->Diffuse[2], (double)light->Specular[0],
+                     (double)light->Specular[1], (double)light->Specular[2],
+                     (double)light->Ambient[0], (double)light->Ambient[1],
+                     (double)light->Ambient[2], (double)light->Position[0],
+                     (double)light->Position[1], (double)light->Position[2],
+                     (double)light->Direction[0], (double)light->Direction[1],
+                     (double)light->Direction[2], (double)light->Range,
+                     (double)light->Falloff, (double)light->Attenuation0,
+                     (double)light->Attenuation1, (double)light->Attenuation2,
+                     (double)light->Theta, (double)light->Phi,
+                     (unsigned long)(DWORD)hr);
+        } else {
+            snprintf(buf, sizeof(buf),
+                     "Dev::SetLight(idx=%lu light=NULL) -> 0x%08lX",
+                     (unsigned long)index, (unsigned long)(DWORD)hr);
+        }
+        y2kbox_d3d9_trace_write(buf);
+    }
+    return hr;
+}
+
 static HRESULT WINAPI hook_Dev_SetSWVP(void *self, BOOL sw)
 {
     PFN_Dev_SetSWVP orig = (PFN_Dev_SetSWVP)g_orig_SetSWVP;
@@ -581,6 +695,7 @@ void y2kbox_d3d9_trace_attach_device(void *d3d9_dev)
     y2kbox_patch_vtable_slot(d3d9_dev, 36, (void *)hook_Dev_CreateOffscreen, &g_orig_CreateOffscreen);
     y2kbox_patch_vtable_slot(d3d9_dev, 37, (void *)hook_Dev_SetRT, &g_orig_SetRT);
     y2kbox_patch_vtable_slot(d3d9_dev, 39, (void *)hook_Dev_SetDS, &g_orig_SetDS);
+    y2kbox_patch_vtable_slot(d3d9_dev, 51, (void *)hook_Dev_SetLight, &g_orig_SetLight);
     y2kbox_patch_vtable_slot(d3d9_dev, 77, (void *)hook_Dev_SetSWVP, &g_orig_SetSWVP);
     y2kbox_patch_vtable_slot(d3d9_dev, 81, (void *)hook_Dev_DrawPrim, &g_orig_DrawPrim);
     y2kbox_patch_vtable_slot(d3d9_dev, 82, (void *)hook_Dev_DrawIdxPrim, &g_orig_DrawIdxPrim);
