@@ -26,16 +26,27 @@ their contributors.
 
 ### Want to help your favorite game run better?
 
-You don't need to be an emulator developer to help improve Y2KBox. If you have a favorite Direct3D 8 or Direct3D 9 game, you can help us investigate graphics glitches, compatibility problems, and performance issues by capturing a few diagnostic logs and sharing them with an AI coding agent.
+You don't need to be an emulator developer to help improve Y2KBox. If you have a favorite Direct3D 8 or Direct3D 9 game, you can help us investigate graphics glitches, compatibility problems, and performance issues by capturing diagnostic logs and sharing them with an AI coding agent.
 
 **The basic workflow is simple:**
 
-1. Connect this repository to an AI coding agent with your GitHub account linked.
-2. Reproduce the issue in your game and press **Ctrl+Alt+L** to start a **5-second Detailed capture**. It stops automatically; you can also stop it early by pressing Ctrl+Alt+L again after releasing the keys. Y2KBox saves a compressed `.log.gz` file and one `.png` screenshot of the guest display surface.
-3. Give the AI agent the **Detailed `.log.gz` file and its `.png` screenshot**. Describe the problem clearly, including what you expected to happen and what actually happened. The log includes performance statistics and reports the diagnostic logger's own overhead, so the agent can account for the capture's impact when analyzing performance.
-4. If possible, provide a **reference screenshot** showing how the same scene is supposed to look. This helps the AI agent understand the visual difference you're reporting. You can even use a screenshot taken from a YouTube video, but mention that it comes from YouTube. Video compression, color grading, and other processing may affect the colors and image quality, so it may not be an exact visual reference.
-5. If you know whether the same issue occurs in VMware, mention that too. This can help identify a potential guest SVGA driver issue.
-6. If the agent proposes a fix in a pull request, test that new build in the same scene and capture the logs again. The agent can compare the results and decide whether further fixes or optimizations are needed.
+1. **Connect this repository to an AI coding agent** with your GitHub account linked.
+
+2. **Prepare Guest Tools.** Copy the entire Guest Tools directory to your Windows XP desktop, keeping the executable and its DLLs together. Make sure you're using the Guest Tools version that comes with your current Y2KBox build.
+
+3. **Enable guest graphics diagnostics.** Open Guest Tools and enable its D3D telemetry checkbox. This enables guest-to-host graphics telemetry and the D3D9 API trace. The D3D9 trace is saved inside Windows XP at `C:\y2kbox_d3d9_trace.txt`.
+
+4. **Launch your game and reproduce the issue.** Once you reach the affected scene, press **Ctrl+Alt+L** to start a **5-second Detailed capture**. It stops automatically; you can also stop it early by pressing Ctrl+Alt+L again after releasing the keys. Y2KBox saves a compressed `.log.gz` file and one `.png` screenshot of the guest display surface.
+
+5. **Collect the diagnostic files.** After exiting the game, collect the guest-side D3D9 trace from `C:\y2kbox_d3d9_trace.txt`. If the game produces its own diagnostic logs or crash reports, collect those too; these are optional and depend on the game. Separately, collect the host-side `.log.gz` file and `.png` screenshot from the same directory as `y2kbox.exe`. The guest-side trace and host-side capture are separate files; the D3D9 API trace is not automatically included in the host log. Once you've collected everything, disable the D3D telemetry checkbox in Guest Tools. This disables guest telemetry and removes the D3D9 trace file.
+
+6. **Share the files with your AI coding agent.** Provide the host Detailed capture, its matching screenshot, and the guest-side diagnostic files. Describe the problem clearly, including what you expected to happen and what actually happened. The host log includes performance statistics and reports the diagnostic logger's own overhead, helping the agent account for the capture's impact when analyzing performance.
+
+7. **Provide a visual reference if possible.** A screenshot showing how the same scene is supposed to look can help the agent understand the difference. You can even use a screenshot taken from a YouTube video, but mention that it comes from YouTube. Video compression, color grading, and other processing may affect the colors and image quality, so it may not be an exact visual reference.
+
+8. **Mention VMware results if available.** If you know whether the same issue occurs in VMware, include that information. This can help identify a potential guest SVGA driver issue.
+
+9. **Test proposed fixes.** If the agent proposes a fix in a pull request, test the new build in the same scene and capture the diagnostics again. Comparing the results helps determine whether the issue is fixed or whether further investigation is needed.
 
 [Full steps are explained here](https://github.com/AhayriSG/Y2KBox#how-do-i-capture-diagnostic-logs-and-performance-information).
 
