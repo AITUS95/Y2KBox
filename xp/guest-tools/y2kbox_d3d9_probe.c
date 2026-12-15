@@ -27,8 +27,10 @@ typedef HRESULT (WINAPI *PFN_D3D9_CheckDevFmt)(
     void *, UINT, UINT, UINT, DWORD, UINT, UINT);
 typedef HRESULT (WINAPI *PFN_D3D9_CreateDevice)(
     void *, UINT, UINT, HWND, DWORD, Y2K_D3DPRESENT_PARAMETERS *, void **);
+typedef HRESULT (WINAPI *PFN_D3D9_Dev_Validate)(void *, DWORD *);
 
-static HRESULT test_d3d9_hal_create_device(void *d3d9, void **vtable)
+static HRESULT test_d3d9_hal_create_device(
+    void *d3d9, void **vtable, HRESULT *out_validate_hr, DWORD *out_validate_passes)
 {
     PFN_D3D9_CreateDevice pCreateDev = (PFN_D3D9_CreateDevice)vtable[16];
     HWND probe_wnd = CreateWindowExA(0, "STATIC", "Y2KBoxD3D9Probe",
@@ -59,9 +61,24 @@ static HRESULT test_d3d9_hal_create_device(void *d3d9, void **vtable)
 
     hr = pCreateDev(d3d9, 0, Y2K_D3DDEVTYPE_HAL, probe_wnd,
                     Y2K_D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &dev);
+    if (out_validate_hr) {
+        *out_validate_hr = E_FAIL;
+    }
+    if (out_validate_passes) {
+        *out_validate_passes = 0u;
+    }
     if (SUCCEEDED(hr) && dev) {
         void **dev_vt = *(void ***)dev;
+        PFN_D3D9_Dev_Validate pValidate = (PFN_D3D9_Dev_Validate)dev_vt[70];
         PFN_IUnknown_Release pDevRelease = (PFN_IUnknown_Release)dev_vt[2];
+        DWORD passes = 0u;
+        HRESULT vhr = pValidate ? pValidate(dev, &passes) : E_FAIL;
+        if (out_validate_hr) {
+            *out_validate_hr = vhr;
+        }
+        if (out_validate_passes) {
+            *out_validate_passes = passes;
+        }
         pDevRelease(dev);
     }
     DestroyWindow(probe_wnd);
@@ -89,6 +106,8 @@ void y2kbox_probe_d3d9_identity(char *out, size_t cap)
     HRESULT hr_chk_fs;
     HRESULT hr_rt_blend;
     HRESULT hr_dev;
+    HRESULT hr_val = E_FAIL;
+    DWORD val_passes = 0u;
 
     if (!hD3D9) {
         snprintf(out, cap, "Direct3D 9 (d3d9.dll) is not installed on this system.");
@@ -129,7 +148,7 @@ void y2kbox_probe_d3d9_identity(char *out, size_t cap)
                                Y2K_D3DFMT_X8R8G8B8,
                                Y2K_D3DUSAGE_RT_POSTPIXEL_BLEND,
                                Y2K_D3DRTYPE_SURFACE, Y2K_D3DFMT_X8R8G8B8);
-    hr_dev = test_d3d9_hal_create_device(d3d9, vtable);
+    hr_dev = test_d3d9_hal_create_device(d3d9, vtable, &hr_val, &val_passes);
 
     pRelease(d3d9);
     FreeLibrary(hD3D9);
@@ -150,7 +169,8 @@ void y2kbox_probe_d3d9_identity(char *out, size_t cap)
              "  DesktopMode : %ux%u @ %uHz (fmt %u, hr 0x%08lX)\r\n"
              "  X8R8G8B8Cnt : %u modes\r\n"
              "  HAL Check   : Win=0x%08lX FS=0x%08lX RTBlend=0x%08lX\r\n"
-             "  CreateDev   : %s (0x%08lX)",
+             "  CreateDev   : %s (0x%08lX)\r\n"
+             "  ValidateDev : %s (0x%08lX, passes=%lu)",
              id.Description,
              id.DeviceName,
              (unsigned long)id.VendorId,
@@ -166,5 +186,7 @@ void y2kbox_probe_d3d9_identity(char *out, size_t cap)
              mode_count,
              (unsigned long)hr_chk_win, (unsigned long)hr_chk_fs,
              (unsigned long)hr_rt_blend,
-             SUCCEEDED(hr_dev) ? "OK" : "FAILED", (unsigned long)hr_dev);
+             SUCCEEDED(hr_dev) ? "OK" : "FAILED", (unsigned long)hr_dev,
+             SUCCEEDED(hr_val) ? "OK" : "FAILED", (unsigned long)hr_val,
+             (unsigned long)val_passes);
 }

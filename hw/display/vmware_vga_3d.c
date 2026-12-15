@@ -19230,6 +19230,7 @@ static bool vmsvga3d_handle_gb_shader(struct vmsvga_state_s *s,
     if (cmd == SVGA_3D_CMD_DEFINE_GB_SHADER &&
         size >= sizeof(SVGA3dCmdDefineGBShader)) {
         const SVGA3dCmdDefineGBShader *body = payload;
+        SVGAOTableShaderEntry prev;
         SVGAOTableShaderEntry entry = {
             .type = body->type,
             .sizeInBytes = body->sizeInBytes,
@@ -19241,7 +19242,17 @@ static bool vmsvga3d_handle_gb_shader(struct vmsvga_state_s *s,
             body->sizeInBytes != 0 &&
             body->sizeInBytes <= SVGA3D_MAX_SHADER_MEMORY_BYTES &&
             body->sizeInBytes % sizeof(uint32_t) == 0) {
+            bool had_prev = vmsvga3d_gb_shader_entry_read(s, body->shid, &prev);
+
             (void)vmsvga3d_gb_shader_entry_write(s, body->shid, &entry);
+            for (uint32_t cid = 0; cid < SVGA3D_MAX_CONTEXT_IDS; cid++) {
+                if (had_prev && prev.type != body->type) {
+                    (void)vmsvga3d_state_shader_destroy(s, cid, body->shid,
+                                                        prev.type);
+                }
+                (void)vmsvga3d_state_shader_destroy(s, cid, body->shid,
+                                                    body->type);
+            }
         }
     } else if (cmd == SVGA_3D_CMD_DESTROY_GB_SHADER &&
                size >= sizeof(SVGA3dCmdDestroyGBShader)) {
@@ -19270,9 +19281,18 @@ static bool vmsvga3d_handle_gb_shader(struct vmsvga_state_s *s,
             if (body->mobid == SVGA3D_INVALID_ID ||
                 (body->offsetInBytes <= mob->gbo.size &&
                  entry.sizeInBytes <= mob->gbo.size - body->offsetInBytes)) {
+                bool changed = entry.mobid != body->mobid ||
+                               entry.offsetInBytes != body->offsetInBytes;
+
                 entry.mobid = body->mobid;
                 entry.offsetInBytes = body->offsetInBytes;
                 (void)vmsvga3d_gb_shader_entry_write(s, body->shid, &entry);
+                if (changed) {
+                    for (uint32_t cid = 0; cid < SVGA3D_MAX_CONTEXT_IDS; cid++) {
+                        (void)vmsvga3d_state_shader_destroy(s, cid, body->shid,
+                                                            entry.type);
+                    }
+                }
             }
         }
     }
@@ -21067,7 +21087,11 @@ static uint32_t vmsvga3d_devcap[SVGA3D_DEVCAP_MAX] = {
       [SVGA3D_DEVCAP_SURFACEFMT_R5G6B5] = 0x0018ec1f,
       [SVGA3D_DEVCAP_SURFACEFMT_LUMINANCE16] = 0x0000601f,
       [SVGA3D_DEVCAP_SURFACEFMT_LUMINANCE8_ALPHA8] = 0x00006007,
-      [SVGA3D_DEVCAP_SURFACEFMT_ALPHA8] = 0x0000601f,
+      /* Do not advertise D3DFMT_A8 as a legacy D3D9 render target
+       * (0x0000601f minus OFFSCREEN_RENDERTARGET | SAME_FORMAT_RENDERTARGET):
+       * XP-era GPUs did not support A8 RTs, and titles like The Sims 2 select
+       * a broken RGB-sampling A8 shadow path when A8 RT is advertised. */
+      [SVGA3D_DEVCAP_SURFACEFMT_ALPHA8] = 0x00006007,
       [SVGA3D_DEVCAP_SURFACEFMT_LUMINANCE8] = 0x0000601f,
       [SVGA3D_DEVCAP_SURFACEFMT_Z_D16] = 0x000040c5,
       [SVGA3D_DEVCAP_SURFACEFMT_Z_D24S8] = 0x000040c5,

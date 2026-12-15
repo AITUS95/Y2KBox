@@ -14,5 +14,8 @@
 int y2kbox_d3d9_trace_enabled(void);
 void y2kbox_d3d9_trace_write(const char *msg);
 void y2kbox_d3d9_trace_attach_d3d9(void *d3d9_obj);
+void y2kbox_d3d9_trace_log_create_device(
+    UINT adapter, UINT dev_type, DWORD behavior,
+    const Y2K_D3DPRESENT_PARAMETERS *pp, HRESULT hr);
 
 #endif /* Y2KBOX_D3D9_TRACE_H */

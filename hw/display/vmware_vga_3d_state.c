@@ -1180,6 +1180,7 @@ static bool vmsvga3d_state_set_light_data(struct vmsvga_state_s *s,
     if (context == NULL || data == NULL || index >= SVGA3D_NUM_LIGHTS ||
         (data->type != SVGA3D_LIGHTTYPE_POINT &&
          data->type != SVGA3D_LIGHTTYPE_SPOT1 &&
+         data->type != SVGA3D_LIGHTTYPE_SPOT2 &&
          data->type != SVGA3D_LIGHTTYPE_DIRECTIONAL)) {
         return false;
     }
@@ -1190,6 +1191,29 @@ static bool vmsvga3d_state_set_light_data(struct vmsvga_state_s *s,
         context->light[index].data_valid = true;
         context->legacy_light_data_dirty |= UINT32_C(1) << index;
         context->legacy_pipeline_dirty |= VMSVGA3D_LEGACY_PIPELINE_DIRTY_FIXED;
+        if (vmsvga_trace_detail_enabled(s)) {
+            y2kbox_diag_log_printf(
+                "VMVGA-D3D9-LIGHT-SET frame=%" PRIu64 " seq=%" PRIu64
+                " cid=%u index=%u type=%u world=%u pos=%.7g,%.7g,%.7g "
+                "dir=%.7g,%.7g,%.7g diffuse=%.7g,%.7g,%.7g,%.7g "
+                "ambient=%.7g,%.7g,%.7g,%.7g specular=%.7g,%.7g,%.7g,%.7g "
+                "range=%.7g falloff=%.7g att=%.7g,%.7g,%.7g theta=%.7g phi=%.7g\n",
+                vmsvga_trace_frame_id(s), vmsvga_trace_event_sequence(s),
+                cid, index, (unsigned)data->type, (unsigned)data->inWorldSpace,
+                (double)data->position[0], (double)data->position[1],
+                (double)data->position[2], (double)data->direction[0],
+                (double)data->direction[1], (double)data->direction[2],
+                (double)data->diffuse[0], (double)data->diffuse[1],
+                (double)data->diffuse[2], (double)data->diffuse[3],
+                (double)data->ambient[0], (double)data->ambient[1],
+                (double)data->ambient[2], (double)data->ambient[3],
+                (double)data->specular[0], (double)data->specular[1],
+                (double)data->specular[2], (double)data->specular[3],
+                (double)data->range, (double)data->falloff,
+                (double)data->attenuation0, (double)data->attenuation1,
+                (double)data->attenuation2, (double)data->theta,
+                (double)data->phi);
+        }
     }
 
     return true;
@@ -1212,6 +1236,13 @@ static bool vmsvga3d_state_set_light_enabled(struct vmsvga_state_s *s,
         context->light[index].enabled_valid = true;
         context->legacy_light_enable_dirty |= UINT32_C(1) << index;
         context->legacy_pipeline_dirty |= VMSVGA3D_LEGACY_PIPELINE_DIRTY_FIXED;
+        if (vmsvga_trace_detail_enabled(s)) {
+            y2kbox_diag_log_printf(
+                "VMVGA-D3D9-LIGHT-ENABLE frame=%" PRIu64 " seq=%" PRIu64
+                " cid=%u index=%u enabled=%u\n",
+                vmsvga_trace_frame_id(s), vmsvga_trace_event_sequence(s),
+                cid, index, (unsigned)(enabled != 0));
+        }
     }
 
     return true;
@@ -1634,11 +1665,12 @@ static void vmsvga3d_state_trace_texgen(
         y2kbox_diag_log_printf(
                 "VMVGA-D3D9-TEXGEN-LIGHT frame=%" PRIu64
                 " seq=%" PRIu64 " cid=%u index=%u enabled=1 "
-                "data_valid=%u type=%u pos=%.7g,%.7g,%.7g "
+                "data_valid=%u type=%u world=%u pos=%.7g,%.7g,%.7g "
                 "dir=%.7g,%.7g,%.7g diffuse=%.7g,%.7g,%.7g,%.7g "
-                "ambient=%.7g,%.7g,%.7g,%.7g specular=%.7g,%.7g,%.7g,%.7g\n",
+                "ambient=%.7g,%.7g,%.7g,%.7g specular=%.7g,%.7g,%.7g,%.7g "
+                "range=%.7g falloff=%.7g att=%.7g,%.7g,%.7g theta=%.7g phi=%.7g\n",
                 frame, seq, cid, light, (unsigned)state->data_valid,
-                (unsigned)data->type,
+                (unsigned)data->type, (unsigned)data->inWorldSpace,
                 (double)data->position[0], (double)data->position[1],
                 (double)data->position[2], (double)data->direction[0],
                 (double)data->direction[1], (double)data->direction[2],
@@ -1647,7 +1679,11 @@ static void vmsvga3d_state_trace_texgen(
                 (double)data->ambient[0], (double)data->ambient[1],
                 (double)data->ambient[2], (double)data->ambient[3],
                 (double)data->specular[0], (double)data->specular[1],
-                (double)data->specular[2], (double)data->specular[3]);
+                (double)data->specular[2], (double)data->specular[3],
+                (double)data->range, (double)data->falloff,
+                (double)data->attenuation0, (double)data->attenuation1,
+                (double)data->attenuation2, (double)data->theta,
+                (double)data->phi);
     }
 
     for (stage = 0; stage < VMSVGA3D_MAX_SAMPLERS; stage++) {

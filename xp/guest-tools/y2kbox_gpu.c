@@ -9,6 +9,7 @@
  */
 
 #include "y2kbox_d3d9_trace.h"
+#include "y2kbox_d3d9_dev_trace.h"
 #include "y2kbox_d3d_perf.h"
 #include <stdio.h>
 
@@ -68,12 +69,21 @@ static int is_vmware_adapter_fields(DWORD vendor_id, DWORD device_id,
 
 /* --- Direct3D 9 hook --- */
 
+#define Y2K_D3DDEVTYPE_HAL 1u
+
 typedef void *(WINAPI *PFN_Direct3DCreate9)(UINT);
 typedef HRESULT (WINAPI *PFN_D3D9_GetAdapterIdentifier)(
     void *self, UINT adapter, DWORD flags, Y2K_D3DADAPTER_IDENTIFIER9 *ident);
+typedef HRESULT (WINAPI *PFN_D3D9_CreateDevice)(
+    void *self, UINT adapter, UINT dev_type, HWND focus_wnd, DWORD behavior,
+    Y2K_D3DPRESENT_PARAMETERS *pp, void **out_dev);
+typedef HRESULT (WINAPI *PFN_D3D9_Dev_ValidateDevice)(
+    void *self, DWORD *num_passes);
 
 static PFN_Direct3DCreate9 g_orig_Direct3DCreate9 = NULL;
 static void *g_orig_D3D9_GetAdapterIdentifier = NULL;
+static void *g_orig_D3D9_CreateDevice = NULL;
+static void *g_orig_D3D9_Dev_ValidateDevice = NULL;
 static volatile LONG g_d3d9_hooked = 0;
 
 static HRESULT WINAPI hook_D3D9_GetAdapterIdentifier(
@@ -106,6 +116,47 @@ static HRESULT WINAPI hook_D3D9_GetAdapterIdentifier(
     return hr;
 }
 
+static HRESULT WINAPI hook_D3D9_Dev_ValidateDevice(void *self, DWORD *num_passes)
+{
+    PFN_D3D9_Dev_ValidateDevice orig =
+        (PFN_D3D9_Dev_ValidateDevice)g_orig_D3D9_Dev_ValidateDevice;
+    HRESULT orig_hr = orig ? orig(self, num_passes) : E_FAIL;
+    HRESULT final_hr = orig_hr;
+    if (orig_hr == E_FAIL && num_passes != NULL) {
+        /*
+         * VMware Tools 10.0.12's XP XDDM SVGA3D driver (vmx_fb.dll) returns
+         * DDERR_GENERIC (E_FAIL, 0x80004005) from D3dValidateTextureStageState
+         * without writing *pNumPasses. Games that validate fixed-function /
+         * multi-stage material passes via ValidateDevice (such as The Sims 2)
+         * then discard valid terrain, object, and mirror materials even though
+         * the host SVGA3D/D3D9 backend supports all 8 stages and texture ops
+         * in a single pass. Preserve genuine D3DERR_* (0x8876xxxx) codes.
+         */
+        *num_passes = 1u;
+        final_hr = S_OK;
+    }
+    y2kbox_d3d9_trace_log_validate(orig_hr, final_hr, num_passes);
+    return final_hr;
+}
+
+static HRESULT WINAPI hook_D3D9_CreateDevice(
+    void *self, UINT adapter, UINT dev_type, HWND focus_wnd, DWORD behavior,
+    Y2K_D3DPRESENT_PARAMETERS *pp, void **out_dev)
+{
+    PFN_D3D9_CreateDevice orig = (PFN_D3D9_CreateDevice)g_orig_D3D9_CreateDevice;
+    HRESULT hr = orig ? orig(self, adapter, dev_type, focus_wnd, behavior, pp, out_dev) : E_FAIL;
+    y2kbox_d3d9_trace_log_create_device(adapter, dev_type, behavior, pp, hr);
+    if (SUCCEEDED(hr) && out_dev && *out_dev) {
+        if (dev_type == Y2K_D3DDEVTYPE_HAL) {
+            /* IDirect3DDevice9::ValidateDevice is vtable slot 70 */
+            y2kbox_patch_vtable_slot(*out_dev, 70, (void *)hook_D3D9_Dev_ValidateDevice,
+                                     &g_orig_D3D9_Dev_ValidateDevice);
+        }
+        y2kbox_d3d9_trace_attach_device(*out_dev);
+    }
+    return hr;
+}
+
 static void *WINAPI hook_Direct3DCreate9(UINT sdk_version)
 {
     void *obj = g_orig_Direct3DCreate9 ? g_orig_Direct3DCreate9(sdk_version) : NULL;
@@ -118,6 +169,9 @@ static void *WINAPI hook_Direct3DCreate9(UINT sdk_version)
         /* IDirect3D9::GetAdapterIdentifier is vtable slot 5 */
         y2kbox_patch_vtable_slot(obj, 5, (void *)hook_D3D9_GetAdapterIdentifier,
                                  &g_orig_D3D9_GetAdapterIdentifier);
+        /* IDirect3D9::CreateDevice is vtable slot 16 */
+        y2kbox_patch_vtable_slot(obj, 16, (void *)hook_D3D9_CreateDevice,
+                                 &g_orig_D3D9_CreateDevice);
         y2kbox_d3d9_trace_attach_d3d9(obj);
         y2kbox_d3d_perf_attach_d3d9(obj);
     }
