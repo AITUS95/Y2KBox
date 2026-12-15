@@ -742,7 +742,8 @@ Make graphics investigations see **both sides at once**: what the guest display 
 **Foundations already delivered**
 * **PR #32 (merged 2026-12-13, Y2KBox Guest Tools / GPU identity):** `y2kbox_gpu.dll` is loaded into user-mode processes through `AppInit_DLLs`, is dormant by default, and talks to the host over the VMPort GuestRPC channel (`y2kbox_vmport_client.c`). It is **not** a service or a resident process, so today nothing in the guest is listening for host events. Opt-in startup tracer: `C:\y2kbox_d3d9_trace.txt` (see T29).
 * **PR #34 (merged 2026-12-14, @freemangman, D3D8/D3D9 telemetry):** opt-in `y2kbox_d3d_perf` hooks emit about one `y2kbox-telem*` line per second per game process (frame/Present/submission/Lock timings, lock breakdown by resource type and flags, vertex-processing mode, bounded slow-DISCARD markers). The host accepts these in `vmport.c` and writes them to `y2kbox-log-*.log.gz` only while a capture is active (`y2kbox_diag_log_is_active()`); outside a capture they are dropped on the host. Known limits are documented in the README (partial lock tables, RDTSC is virtual time under TCG).
-* **PR #33 (open):** guest-side device-level D3D9 failure tracer; see T29. Its host-renderer fixes belong to T10/T26, and its guest `ValidateDevice` shim is a compatibility fix, not a diagnostic; neither counts toward T28/T29 DoD.
+* **PR #35 (merged 2026-12-15, Guest Tools diagnostics workflow):** the existing Guest Tools checkbox controls VMPort-backed D3D8/9 telemetry and the D3D9 startup/API trace trigger together. It creates/removes `C:\y2kbox_d3d9_trace.txt`, preserving existing trace contents while enabled. The host buffers one-shot D3D device-init records until matching frame telemetry arrives during a Detailed capture; matching uses PID, executable name, and Windows process creation timestamp, with a 32-entry queue, no time expiry, and VM-reset clearing. The owner's Sims 2 capture verified a buffered init record about 101 seconds old and matching subsequent frame telemetry.
+* **PR #33 (merged 2026-12-15):** guest-side device-level D3D9 failure tracer and related Sims 2 compatibility work; see T29. Its host-renderer fixes belong to T10/T26, and its guest `ValidateDevice` shim is a compatibility fix, not a diagnostic; neither counts toward T28/T29 DoD.
 
 **Gaps this task closes**
 1. The guest is not told when a capture starts or stops. Once enabled it emits continuously and the host discards what falls outside the window; there is no per-capture start/end marker and no reset of guest counters.
@@ -751,6 +752,14 @@ Make graphics investigations see **both sides at once**: what the guest display 
 4. No automated guest workload: captures depend on a human playing a game.
 5. No VMSVGA 2D/3D regression pipeline (see Phase 5). The FPU/x87/SSE/SSE2 verification and cpuburn stages in CI do not cover graphics.
 6. The RPCI lock added in PR #34 is process-local; cross-process contention on the VMPort channel is not characterised.
+7. No guest CPU-utilization, guest memory-pressure, frame-pacing distribution, or guest display-mode-change telemetry is currently part of the host capture.
+
+**Additional telemetry candidates (future increments; not implemented by PR #34/#35):**
+* **Guest CPU utilization:** report process and/or system CPU usage with clearly defined sampling windows, so CPU saturation can be distinguished from graphics overhead. Keep guest CPU accounting separate from host QEMU CPU usage.
+* **Guest memory pressure:** report bounded system/process memory indicators and paging activity to help identify memory pressure and paging-related stutter; do not collect unrelated process details.
+* **Frame pacing / frame-time distribution:** add per-process frame-time histograms or percentiles and hitch/outlier counts, not just average and maximum cycle summaries. Preserve the existing RDTSC/TCG caveat and correlate with host timestamps rather than treating guest cycles as wall-clock time.
+* **Display-mode changes:** report guest resolution, refresh-rate and display-mode transitions with timestamps/reasons where observable, so mode switches can be correlated with host display and rendering events.
+* **DirectSound diagnostics (adjacent, separately scoped):** useful for audio initialization/stutter investigations, but not graphics telemetry. Track as a distinct audio-diagnostics increment rather than expanding T28's graphics capture phases or conflating it with T30's EAX sound-card emulation research.
 
 **Hard rules (apply to every phase)**
 * Everything guest-side is opt-in, off by default, and costs nothing when inactive. Detailed-mode/capture-gated, no effect on rendering behaviour.
@@ -773,9 +782,9 @@ Make graphics investigations see **both sides at once**: what the guest display 
 
 * **DoD (task):** Phases 1-2 complete with owner-run Windows XP captures demonstrating guest/host correlation that T19/T26 alone could not provide, documented observability limits, and Linux/Windows CI plus the Guest Tools job green. Phases 3-5 are tracked as follow-ups with their own approval.
 
-## T29 (P3) Guest-side API and driver-boundary tracing; targeted guest-state inspection research — 🔴 TODO (first increments: PR #32 merged, PR #33 open)
+## T29 (P3) Guest-side API and driver-boundary tracing; targeted guest-state inspection research — 🔴 TODO (first increments: PR #32 and PR #33 merged)
 
-**Status:** TODO. Guest-side D3D9 API tracing has started (PR #32, PR #33). Broader tracing needs owner approval per increment. Guest-memory inspection stays parked.
+**Status:** TODO. Guest-side D3D9 API tracing has started (PR #32 and PR #33 merged). Broader tracing needs owner approval per increment. Guest-memory inspection stays parked.
 
 Extend the guest-side sniffing in `y2kbox_gpu.dll` so failures that never reach the SVGA3D protocol (for example an application rejecting the adapter during startup probing) become visible, and so the guest runtime/driver boundary can be observed from user mode. Output goes to the guest trace file and, once T28 Phase 1 lands, into the host capture.
 
@@ -784,6 +793,8 @@ Extend the guest-side sniffing in `y2kbox_gpu.dll` so failures that never reach 
 * **PR #33 (open):** extends the same opt-in, rate-limited tracer to `IDirect3DDevice9` failures: resource creation, shader creation (with first-seen shader model versions), state validation, copy/`StretchRect` and draw failures. It also found that VMware's XP driver returns `E_FAIL` from `ValidateDevice` without setting the pass count, which a compat shim works around; that shim is a fix, not tracing.
 
 **Candidate increments (each needs a scope, safeguards and validation plan before implementation)**
+* **D3D resource creation/lifetime statistics:** bounded per-process counts and summaries for vertex/index buffers, textures, surfaces, render targets, depth-stencil resources, shaders and declarations; include dimensions/format/usage/pool/size, HRESULT, and optionally lifetime/high-water marks. Aggregate repetitive successes; retain detailed failure records. Do not dump resource contents.
+* **Device-loss/reset/presentation diagnostics:** extend the existing candidate to capture `TestCooperativeLevel`, `Reset`, device-lost/not-reset transitions, reset parameters/results, and failed Present details with per-process rate limits and overflow counters. Keep this API-level and observational; do not change recovery behavior.
 * **D3D8 parity and legacy paths:** the same failure tracing for `IDirect3D8`/`IDirect3DDevice8`, and DirectDraw 7 surface/Blt/overlay failures that period games still use.
 * **Per-game compatibility report:** one summary generated per launch (adapter identity seen by the game, `D3DCAPS9`, probed formats, failures, shader models, vertex declaration/FVF and texture-format census) that a user can attach to an issue instead of a raw trace.
 * **Caps mismatch report:** compare what the guest runtime reports (`D3DCAPS9`, format support) with what the host SVGA3D/DXVK layer advertises, to find "guest says supported, host rejects" cases like the Sims 2 one.
