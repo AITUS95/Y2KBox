@@ -80,6 +80,8 @@ enum { Y2K_STAGE_DRAW, Y2K_STAGE_STATE, Y2K_STAGE_TEXTURE, Y2K_STAGE_RESOURCE,
 #define Y2K_D3D8_TRACE_MAX_BYTES (256u * 1024u)
 #define Y2K_D3D8_TRACE_MAX_RECORDS 256
 #define Y2K_D3D8_TRACE_SLOW_CYCLES 5000000ull
+#define Y2K_D3D8_MODULE_MAP_MAX_BYTES (64u * 1024u)
+#define Y2K_D3D8_MODULE_MAP_MAX_COUNT 128u
 
 static volatile LONG g_enabled_state = 0; /* 0 = unchecked, 1 = off, 2 = on */
 
@@ -100,6 +102,7 @@ static unsigned g_frame_sample_count[2], g_frame_sample_next[2];
 static unsigned long long g_last_present_t0[2];
 static volatile LONG g_d3d8_trace_state, g_d3d8_trace_records;
 static volatile LONG g_d3d8_trace_last_bucket[32];
+static volatile LONG g_d3d8_module_map_state;
 
 static volatile LONG g_flusher_started = 0;
 static volatile LONG g_discard_probe_enabled = 0;
@@ -114,11 +117,20 @@ static volatile LONG g_present_sequence[2];
 static volatile LONG g_device_last_coop_hr[2];
 static DWORD g_flusher_thread_id;
 #define Y2K_THREAD_SAMPLE_CAP 128
-typedef struct { DWORD tid; unsigned long long created; unsigned long long cpu; } Y2KThreadSample;
+typedef struct {
+    DWORD tid;
+    unsigned long long created;
+    unsigned long long cpu;
+    unsigned long long kernel_cpu;
+    unsigned long long user_cpu;
+} Y2KThreadSample;
 static Y2KThreadSample g_thread_samples[Y2K_THREAD_SAMPLE_CAP];
 static unsigned long long g_process_cpu_previous;
+static unsigned long long g_process_kernel_cpu_previous;
+static unsigned long long g_process_user_cpu_previous;
 static int g_process_cpu_valid;
 static unsigned long long g_system_total_previous, g_system_idle_previous;
+static unsigned long long g_system_kernel_previous, g_system_user_previous;
 static int g_system_cpu_valid;
 
 static unsigned long long filetime_value(const FILETIME *ft)
@@ -126,16 +138,30 @@ static unsigned long long filetime_value(const FILETIME *ft)
     return ((unsigned long long)ft->dwHighDateTime << 32) | ft->dwLowDateTime;
 }
 
+/* FILETIME deltas are 100 ns units; 1000 means one fully busy vCPU. */
+static unsigned long cpu_delta_x10(unsigned long long current,
+                                   unsigned long long previous,
+                                   DWORD elapsed_ms)
+{
+    if (!elapsed_ms || current < previous) {
+        return 0;
+    }
+    return (unsigned long)((current - previous) /
+                           ((unsigned long long)elapsed_ms * 10ull));
+}
+
 /* One sample per second. CPU values are tenths of one guest vCPU (1000 = 100%). */
 static void report_guest_cpu(DWORD elapsed_ms)
 {
     FILETIME created, exited, kernel, user;
     unsigned long long process_cpu = 0;
-    unsigned long process_x10 = 0;
+    unsigned long process_x10 = 0, process_kernel_x10 = 0, process_user_x10 = 0;
     unsigned process_valid = 0, system_valid = 0, thread_count = 0, thread_scan = 0;
-    unsigned long system_x10 = 0;
+    unsigned long system_x10 = 0, system_kernel_x10 = 0, system_user_x10 = 0;
     DWORD top_tid[3] = {0, 0, 0};
     unsigned long top_x10[3] = {0, 0, 0};
+    DWORD top_kernel_tid = 0, top_user_tid = 0;
+    unsigned long top_kernel_x10 = 0, top_user_x10 = 0;
     HANDLE snapshot;
     THREADENTRY32 entry;
     char cmd[320], reply[64];
@@ -175,27 +201,49 @@ static void report_guest_cpu(DWORD elapsed_ms)
         }
         if (have_times) {
             unsigned long long idle = filetime_value(&idle_time);
-            unsigned long long total = filetime_value(&kernel_time) + filetime_value(&user_time);
+            unsigned long long kernel_total = filetime_value(&kernel_time);
+            unsigned long long user_total = filetime_value(&user_time);
+            unsigned long long total = kernel_total + user_total;
             if (g_system_cpu_valid && elapsed_ms && total >= g_system_total_previous &&
-                idle >= g_system_idle_previous && total - g_system_total_previous >= idle - g_system_idle_previous) {
+                idle >= g_system_idle_previous &&
+                kernel_total >= g_system_kernel_previous &&
+                user_total >= g_system_user_previous &&
+                total - g_system_total_previous >= idle - g_system_idle_previous &&
+                kernel_total - g_system_kernel_previous >= idle - g_system_idle_previous) {
+                unsigned long long idle_delta = idle - g_system_idle_previous;
+                unsigned long long kernel_delta = kernel_total - g_system_kernel_previous;
+                unsigned long long user_delta = user_total - g_system_user_previous;
+                unsigned long long divisor = (unsigned long long)elapsed_ms * 10ull;
                 system_x10 = (unsigned long)(((total - g_system_total_previous) -
-                    (idle - g_system_idle_previous)) / ((unsigned long long)elapsed_ms * 10ull));
+                    idle_delta) / divisor);
+                system_kernel_x10 = (unsigned long)((kernel_delta - idle_delta) / divisor);
+                system_user_x10 = (unsigned long)(user_delta / divisor);
                 system_valid = 1;
             }
             g_system_total_previous = total;
             g_system_idle_previous = idle;
+            g_system_kernel_previous = kernel_total;
+            g_system_user_previous = user_total;
             g_system_cpu_valid = 1;
         }
     }
 
     if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
-        process_cpu = filetime_value(&kernel) + filetime_value(&user);
-        if (g_process_cpu_valid && elapsed_ms != 0 && process_cpu >= g_process_cpu_previous) {
-            process_x10 = (unsigned long)((process_cpu - g_process_cpu_previous) /
-                                          ((unsigned long long)elapsed_ms * 10ull));
+        unsigned long long process_kernel = filetime_value(&kernel);
+        unsigned long long process_user = filetime_value(&user);
+        process_cpu = process_kernel + process_user;
+        if (g_process_cpu_valid && elapsed_ms != 0 &&
+            process_cpu >= g_process_cpu_previous &&
+            process_kernel >= g_process_kernel_cpu_previous &&
+            process_user >= g_process_user_cpu_previous) {
+            process_x10 = cpu_delta_x10(process_cpu, g_process_cpu_previous, elapsed_ms);
+            process_kernel_x10 = cpu_delta_x10(process_kernel, g_process_kernel_cpu_previous, elapsed_ms);
+            process_user_x10 = cpu_delta_x10(process_user, g_process_user_cpu_previous, elapsed_ms);
             process_valid = 1;
         }
         g_process_cpu_previous = process_cpu;
+        g_process_kernel_cpu_previous = process_kernel;
+        g_process_user_cpu_previous = process_user;
         g_process_cpu_valid = 1;
     }
 
@@ -208,7 +256,7 @@ static void report_guest_cpu(DWORD elapsed_ms)
                 if (entry.th32OwnerProcessID == GetCurrentProcessId()) {
                     HANDLE thread;
                     FILETIME tc, te, tk, tu;
-                    unsigned long long born, cpu;
+                    unsigned long long born, cpu, kernel_cpu, user_cpu;
                     unsigned slot;
                     if (entry.th32ThreadID == g_flusher_thread_id) continue;
                     thread_count++;
@@ -216,13 +264,20 @@ static void report_guest_cpu(DWORD elapsed_ms)
                     if (!thread) continue;
                     if (GetThreadTimes(thread, &tc, &te, &tk, &tu)) {
                         unsigned j;
+                        unsigned long kernel_pct_x10 = 0, user_pct_x10 = 0;
                         born = filetime_value(&tc);
-                        cpu = filetime_value(&tk) + filetime_value(&tu);
+                        kernel_cpu = filetime_value(&tk);
+                        user_cpu = filetime_value(&tu);
+                        cpu = kernel_cpu + user_cpu;
                         slot = entry.th32ThreadID % Y2K_THREAD_SAMPLE_CAP;
                         if (elapsed_ms && g_thread_samples[slot].tid == entry.th32ThreadID &&
-                            g_thread_samples[slot].created == born && cpu >= g_thread_samples[slot].cpu) {
-                            unsigned long pct_x10 = (unsigned long)((cpu - g_thread_samples[slot].cpu) /
-                                ((unsigned long long)elapsed_ms * 10ull));
+                            g_thread_samples[slot].created == born &&
+                            cpu >= g_thread_samples[slot].cpu &&
+                            kernel_cpu >= g_thread_samples[slot].kernel_cpu &&
+                            user_cpu >= g_thread_samples[slot].user_cpu) {
+                            unsigned long pct_x10 = cpu_delta_x10(cpu, g_thread_samples[slot].cpu, elapsed_ms);
+                            kernel_pct_x10 = cpu_delta_x10(kernel_cpu, g_thread_samples[slot].kernel_cpu, elapsed_ms);
+                            user_pct_x10 = cpu_delta_x10(user_cpu, g_thread_samples[slot].user_cpu, elapsed_ms);
                             for (j = 0; j < 3; j++) {
                                 if (pct_x10 > top_x10[j]) {
                                     unsigned k;
@@ -235,10 +290,20 @@ static void report_guest_cpu(DWORD elapsed_ms)
                                     break;
                                 }
                             }
+                            if (kernel_pct_x10 > top_kernel_x10) {
+                                top_kernel_x10 = kernel_pct_x10;
+                                top_kernel_tid = entry.th32ThreadID;
+                            }
+                            if (user_pct_x10 > top_user_x10) {
+                                top_user_x10 = user_pct_x10;
+                                top_user_tid = entry.th32ThreadID;
+                            }
                         }
                         g_thread_samples[slot].tid = entry.th32ThreadID;
                         g_thread_samples[slot].created = born;
                         g_thread_samples[slot].cpu = cpu;
+                        g_thread_samples[slot].kernel_cpu = kernel_cpu;
+                        g_thread_samples[slot].user_cpu = user_cpu;
                     }
                     CloseHandle(thread);
                 }
@@ -256,7 +321,24 @@ static void report_guest_cpu(DWORD elapsed_ms)
         (unsigned long)InterlockedCompareExchange(&g_present_sequence[1], 0, 0),
         (unsigned long)top_tid[0], top_x10[0], (unsigned long)top_tid[1], top_x10[1],
         (unsigned long)top_tid[2], top_x10[2]);
-    if (n > 0 && (size_t)n < sizeof(cmd)) y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
+    if (n > 0 && (size_t)n < sizeof(cmd)) {
+        y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
+    }
+
+    /* Keep the original compact CPU record stable; send the split breakdown
+     * separately so the RPCI 320-byte command limit cannot truncate it. */
+    n = snprintf(cmd, sizeof(cmd),
+        "log y2kbox-telem-cpu-detail pid=%lu born=%llu exe=%s ms=%lu valid=%u "
+        "pk=%lu pu=%lu system_valid=%u sk=%lu su=%lu "
+        "topk=%lu:%lu topu=%lu:%lu scan=%u",
+        (unsigned long)GetCurrentProcessId(), g_process_start_time, g_exe_name,
+        (unsigned long)elapsed_ms, process_valid, process_kernel_x10,
+        process_user_x10, system_valid, system_kernel_x10, system_user_x10,
+        (unsigned long)top_kernel_tid, top_kernel_x10,
+        (unsigned long)top_user_tid, top_user_x10, thread_scan);
+    if (n > 0 && (size_t)n < sizeof(cmd)) {
+        y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
+    }
 }
 
 static void report_device_event(unsigned api, const char *event, HRESULT hr)
@@ -322,11 +404,282 @@ static int d3d8_trace_enabled(void)
     return state == 2;
 }
 
-static void trace_d3d8_call(const char *method, unsigned long long cycles, HRESULT hr)
+/*
+ * Append a bounded block to the shared D3D8 trace. AppInit_DLLs loads this
+ * probe into many processes, so a zero-wait named mutex protects the shared
+ * file cap without stalling a game's render thread.
+ */
+static void append_d3d8_trace_data(const char *data, DWORD bytes)
 {
-    char line[384];
     HANDLE file, mutex;
     DWORD size, written = 0, wait_result;
+
+    if (!data || !bytes) {
+        return;
+    }
+    mutex = CreateMutexA(NULL, FALSE, "Y2KBox.D3D8Trace.v1");
+    if (!mutex) {
+        return;
+    }
+    wait_result = WaitForSingleObject(mutex, 0);
+    if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED) {
+        CloseHandle(mutex);
+        return;
+    }
+    file = CreateFileA(Y2K_D3D8_TRACE_PATH, FILE_APPEND_DATA,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                       OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file != INVALID_HANDLE_VALUE) {
+        size = GetFileSize(file, NULL);
+        if (size != INVALID_FILE_SIZE && size <= Y2K_D3D8_TRACE_MAX_BYTES &&
+            bytes <= Y2K_D3D8_TRACE_MAX_BYTES - size) {
+            WriteFile(file, data, bytes, &written, NULL);
+        }
+        CloseHandle(file);
+    }
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+}
+
+/*
+ * Best-effort, read-only XP kernel module inventory. SystemModuleInformation
+ * is an NT native information class rather than a documented Win32 API, so
+ * failure is reported and never affects telemetry or rendering. This queries
+ * the OS-maintained module list; it does not scan or read arbitrary guest
+ * memory. The bounded base/size records let a reviewer map TCG guest PCs from
+ * Y2KBOX-PROF-JIT to modules such as win32k.sys or vmx_fb.sys.
+ */
+typedef struct {
+    HANDLE Section;
+    PVOID MappedBase;
+    PVOID ImageBase;
+    ULONG ImageSize;
+    ULONG Flags;
+    USHORT LoadOrderIndex;
+    USHORT InitOrderIndex;
+    USHORT LoadCount;
+    USHORT OffsetToFileName;
+    UCHAR FullPathName[256];
+} Y2KRtlProcessModuleInformation;
+
+typedef struct {
+    ULONG NumberOfModules;
+    Y2KRtlProcessModuleInformation Modules[1];
+} Y2KRtlProcessModules;
+
+typedef LONG (NTAPI *Y2KNtQuerySystemInformationFn)(
+    ULONG, PVOID, ULONG, PULONG);
+
+static void trace_d3d8_kernel_module_map(void)
+{
+    HMODULE ntdll;
+    Y2KNtQuerySystemInformationFn query;
+    ULONG needed = 0, returned = 0;
+    LONG status = (LONG)0xC0000002L; /* STATUS_NOT_IMPLEMENTED */
+    BYTE *raw = NULL;
+    char *block = NULL;
+    size_t used = 0;
+    ULONG i, count, emitted = 0;
+    int n;
+
+    if (InterlockedCompareExchange(&g_d3d8_module_map_state, 1, 0) != 0) {
+        return;
+    }
+
+    ntdll = GetModuleHandleA("ntdll.dll");
+    query = ntdll ? (Y2KNtQuerySystemInformationFn)(void *)GetProcAddress(
+        ntdll, "NtQuerySystemInformation") : NULL;
+    if (!query) {
+        goto unavailable;
+    }
+
+    status = query(11 /* SystemModuleInformation */, NULL, 0, &needed);
+    if (needed < sizeof(ULONG) ||
+        needed > Y2K_D3D8_MODULE_MAP_MAX_BYTES) {
+        goto unavailable;
+    }
+    raw = (BYTE *)HeapAlloc(GetProcessHeap(), 0, needed);
+    if (!raw) {
+        goto unavailable;
+    }
+    status = query(11 /* SystemModuleInformation */, raw, needed, &returned);
+    if (status < 0) {
+        goto unavailable;
+    }
+
+    block = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 32768u);
+    if (!block) {
+        goto unavailable;
+    }
+    {
+        Y2KRtlProcessModules *modules = (Y2KRtlProcessModules *)raw;
+        size_t available = (needed - sizeof(ULONG)) /
+                           sizeof(Y2KRtlProcessModuleInformation);
+        count = modules->NumberOfModules;
+        if (count > available) {
+            count = (ULONG)available;
+        }
+        if (count > Y2K_D3D8_MODULE_MAP_MAX_COUNT) {
+            count = Y2K_D3D8_MODULE_MAP_MAX_COUNT;
+        }
+        for (i = 0; i < count; i++) {
+            Y2KRtlProcessModuleInformation *m = &modules->Modules[i];
+            char name[64];
+            if (!m->ImageBase || !m->ImageSize) {
+                continue;
+            }
+            const char *source = (const char *)m->FullPathName;
+            size_t offset = m->OffsetToFileName;
+            if (offset < sizeof(m->FullPathName)) {
+                source += offset;
+            }
+            {
+                size_t name_len = 0;
+                while (name_len < sizeof(name) - 1u &&
+                       name_len + (size_t)(source - (const char *)m->FullPathName) <
+                           sizeof(m->FullPathName) &&
+                       source[name_len] != '\0') {
+                    name_len++;
+                }
+                memcpy(name, source, name_len);
+                name[name_len] = '\0';
+            }
+            n = snprintf(block + used, 32768u - used,
+                "[pid=%lu born=%llu exe=%s] kmod base=0x%08lx size=0x%08lx name=%s\r\n",
+                (unsigned long)GetCurrentProcessId(), g_process_start_time,
+                g_exe_name, (unsigned long)(uintptr_t)m->ImageBase,
+                (unsigned long)m->ImageSize, name);
+            if (n <= 0 || (size_t)n >= 32768u - used) {
+                break;
+            }
+            used += (size_t)n;
+            emitted++;
+        }
+        n = snprintf(block + used, 32768u - used,
+            "[pid=%lu born=%llu exe=%s] kmod-map count=%lu emitted=%lu truncated=%u status=0x%08lx\r\n",
+            (unsigned long)GetCurrentProcessId(), g_process_start_time,
+            g_exe_name, (unsigned long)modules->NumberOfModules,
+            (unsigned long)emitted,
+            modules->NumberOfModules > emitted ? 1u : 0u,
+            (unsigned long)status);
+        if (n > 0 && (size_t)n < 32768u - used) {
+            used += (size_t)n;
+        }
+    }
+    if (used > 0) {
+        append_d3d8_trace_data(block, (DWORD)used);
+    }
+    HeapFree(GetProcessHeap(), 0, block);
+    HeapFree(GetProcessHeap(), 0, raw);
+    InterlockedExchange(&g_d3d8_module_map_state, 2);
+    return;
+
+unavailable:
+    if (raw) {
+        HeapFree(GetProcessHeap(), 0, raw);
+    }
+    if (block) {
+        HeapFree(GetProcessHeap(), 0, block);
+    }
+    {
+        char line[256];
+        n = snprintf(line, sizeof(line),
+            "[pid=%lu born=%llu exe=%s] kmod-map status=unavailable ntstatus=0x%08lx required=%lu\r\n",
+            (unsigned long)GetCurrentProcessId(), g_process_start_time,
+            g_exe_name, (unsigned long)status, (unsigned long)needed);
+        if (n > 0 && (size_t)n < sizeof(line)) {
+            append_d3d8_trace_data(line, (DWORD)n);
+        }
+    }
+    InterlockedExchange(&g_d3d8_module_map_state, 2);
+}
+
+/*
+ * Three user-mode caller frames, resolved to module-relative offsets.
+ * XP's x86 stack walker follows frame chains, so this translation unit is
+ * built with -fno-omit-frame-pointer. Capture before skipping our three
+ * internal frames, allowing distinct zero/short-stack/module lookup results.
+ */
+typedef USHORT (WINAPI *Y2KRtlCaptureStackBackTraceFn)(
+    ULONG, ULONG, PVOID *, PULONG);
+
+static __attribute__((noinline)) void format_d3d8_user_stack(char *out, size_t cap,
+                                   char *status, size_t status_cap)
+{
+    PVOID frames[6];
+    HMODULE ntdll;
+    Y2KRtlCaptureStackBackTraceFn capture;
+    USHORT count, i;
+    size_t used = 0;
+    unsigned raw_frames = 0;
+
+    if (!cap || !status_cap) return;
+    out[0] = '\0';
+    snprintf(status, status_cap, "unknown");
+    ntdll = GetModuleHandleA("ntdll.dll");
+    capture = ntdll ? (Y2KRtlCaptureStackBackTraceFn)(void *)GetProcAddress(
+        ntdll, "RtlCaptureStackBackTrace") : NULL;
+    if (!capture) {
+        snprintf(status, status_cap, "api-missing");
+        snprintf(out, cap, "unavailable");
+        return;
+    }
+    count = capture(0, 6, frames, NULL);
+    if (!count) {
+        snprintf(status, status_cap, "zero-frames");
+        snprintf(out, cap, "unavailable");
+        return;
+    }
+    if (count <= 3) {
+        snprintf(status, status_cap, "short-stack");
+        snprintf(out, cap, "unavailable");
+        return;
+    }
+
+    for (i = 3; i < count && i < 6 && used < cap; i++) {
+        HMODULE module = NULL;
+        char path[MAX_PATH];
+        const char *base = path;
+        DWORD path_len;
+        int n;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)frames[i], &module) && module) {
+            path_len = GetModuleFileNameA(module, path, sizeof(path));
+            if (path_len > 0) {
+                const char *slash = strrchr(path, '\\');
+                const char *fslash = strrchr(path, '/');
+                if (slash && slash + 1 > base) base = slash + 1;
+                if (fslash && fslash + 1 > base) base = fslash + 1;
+                n = snprintf(out + used, cap - used, "%s%.40s+0x%lx",
+                    used ? "," : "", base,
+                    (unsigned long)((uintptr_t)frames[i] - (uintptr_t)module));
+            } else {
+                raw_frames++;
+                n = snprintf(out + used, cap - used, "%s0x%08lx",
+                    used ? "," : "", (unsigned long)(uintptr_t)frames[i]);
+            }
+        } else {
+            raw_frames++;
+            n = snprintf(out + used, cap - used, "%s0x%08lx",
+                used ? "," : "", (unsigned long)(uintptr_t)frames[i]);
+        }
+        if (n <= 0 || (size_t)n >= cap - used) break;
+        used += (size_t)n;
+    }
+    if (!used) {
+        snprintf(status, status_cap, "short-stack");
+        snprintf(out, cap, "unavailable");
+    } else {
+        snprintf(status, status_cap, "%s", raw_frames ? "partial" : "ok");
+    }
+}
+
+static __attribute__((noinline)) void trace_d3d8_call(const char *method, unsigned long long cycles, HRESULT hr)
+{
+    char line[768];
+    char stack[192];
+    char stack_status[24];
     LONG record;
     int n;
     if (!d3d8_trace_enabled() ||
@@ -342,36 +695,17 @@ static void trace_d3d8_call(const char *method, unsigned long long cycles, HRESU
     }
     record = InterlockedIncrement(&g_d3d8_trace_records);
     if (record > Y2K_D3D8_TRACE_MAX_RECORDS) return;
+
+    trace_d3d8_kernel_module_map();
+    format_d3d8_user_stack(stack, sizeof(stack), stack_status, sizeof(stack_status));
     n = snprintf(line, sizeof(line),
-                 "[pid=%lu born=%llu exe=%s tid=%lu frame=%lu] %s cycles=%llu hr=0x%08lx\r\n",
-                 (unsigned long)GetCurrentProcessId(), g_process_start_time, g_exe_name,
-                 (unsigned long)GetCurrentThreadId(),
-                 (unsigned long)InterlockedCompareExchange(&g_present_sequence[0], 0, 0),
-                 method, cycles, (unsigned long)(DWORD)hr);
+        "[pid=%lu born=%llu exe=%s tid=%lu frame=%lu] %s cycles=%llu hr=0x%08lx ustack_status=%s ustack=%s\r\n",
+        (unsigned long)GetCurrentProcessId(), g_process_start_time, g_exe_name,
+        (unsigned long)GetCurrentThreadId(),
+        (unsigned long)InterlockedCompareExchange(&g_present_sequence[0], 0, 0),
+        method, cycles, (unsigned long)(DWORD)hr, stack_status, stack);
     if (n <= 0 || (size_t)n >= sizeof(line)) return;
-    /* AppInit_DLLs loads this probe into many processes. A named mutex keeps
-     * the shared file cap and append records safe across those processes. */
-    mutex = CreateMutexA(NULL, FALSE, "Y2KBox.D3D8Trace.v1");
-    if (!mutex) return;
-    /* Never stall a game's render thread behind another process's trace write. */
-    wait_result = WaitForSingleObject(mutex, 0);
-    if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED) {
-        CloseHandle(mutex);
-        return;
-    }
-    file = CreateFileA(Y2K_D3D8_TRACE_PATH, FILE_APPEND_DATA,
-                       FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                       OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file != INVALID_HANDLE_VALUE) {
-        size = GetFileSize(file, NULL);
-        if (size != INVALID_FILE_SIZE && size <= Y2K_D3D8_TRACE_MAX_BYTES &&
-            (DWORD)n <= Y2K_D3D8_TRACE_MAX_BYTES - size) {
-            WriteFile(file, line, (DWORD)n, &written, NULL);
-        }
-        CloseHandle(file);
-    }
-    ReleaseMutex(mutex);
-    CloseHandle(mutex);
+    append_d3d8_trace_data(line, (DWORD)n);
 }
 
 static void add_stage(unsigned api, unsigned stage, unsigned long long cycles)

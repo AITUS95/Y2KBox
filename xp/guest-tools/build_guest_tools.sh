@@ -21,6 +21,11 @@ COMMON_CFLAGS=(
     -static-libgcc
 )
 
+echo "[guest-tools] Compiling D3D telemetry probe with frame pointers..."
+"$CC" "${COMMON_CFLAGS[@]}" -fno-omit-frame-pointer \
+    -c -o "$OUT_DIR/y2kbox_d3d_perf.o" \
+    "$SCRIPT_DIR/y2kbox_d3d_perf.c"
+
 echo "[guest-tools] Compiling y2kbox_gpu.dll with $CC..."
 "$CC" "${COMMON_CFLAGS[@]}" \
     -shared \
@@ -30,9 +35,10 @@ echo "[guest-tools] Compiling y2kbox_gpu.dll with $CC..."
     "$SCRIPT_DIR/y2kbox_gpu_patch.c" \
     "$SCRIPT_DIR/y2kbox_d3d9_trace.c" \
     "$SCRIPT_DIR/y2kbox_d3d9_dev_trace.c" \
-    "$SCRIPT_DIR/y2kbox_d3d_perf.c" \
+    "$OUT_DIR/y2kbox_d3d_perf.o" \
     "$SCRIPT_DIR/y2kbox_vmport_client.c" \
     -lkernel32 -luser32
+rm -f "$OUT_DIR/y2kbox_d3d_perf.o"
 
 echo "[guest-tools] Compiling Y2KBoxTools.exe with $CC..."
 "$CC" "${COMMON_CFLAGS[@]}" \
@@ -46,7 +52,7 @@ echo "[guest-tools] Compiling Y2KBoxTools.exe with $CC..."
     -lkernel32 -luser32 -lgdi32 -ladvapi32
 
 echo "[guest-tools] Compiling standalone D3D telemetry unit test with $CC..."
-"$CC" "${COMMON_CFLAGS[@]}" \
+"$CC" "${COMMON_CFLAGS[@]}" -fno-omit-frame-pointer \
     -o "$OUT_DIR/test_d3d_perf.exe" \
     "$SCRIPT_DIR/test_d3d_perf.c" \
     -lkernel32 -luser32
@@ -136,7 +142,22 @@ Optional D3D diagnostics (off by default):
   slow calls are sampled at most once per method per second; failed calls are
   retained subject to the 256-record per-process limit and 256 KiB shared-file
   cap. Records include PID, process creation time, executable, thread ID,
-  latest Present sequence, method, cycles and HRESULT.
+  latest Present sequence, method, cycles, HRESULT, ustack_status and up to
+  three user-mode caller frames as module-relative offsets (ustack=). The
+  telemetry probe is built with x86 frame pointers for XP stack walking.
+  Status distinguishes successful resolution (ok), raw-address fallback
+  (partial), zero captured frames (zero-frames), too few frames (short-stack),
+  and a missing capture export (api-missing). These are user-mode call-site
+  frames, not a kernel stack or a symbolized driver call stack.
+- Before the first retained D3D8 call, the trace attempts one bounded,
+  read-only XP kernel-module inventory using NtQuerySystemInformation
+  (SystemModuleInformation). Each kmod record contains the guest kernel module
+  base, image size and filename, allowing guest PCs from a matching
+  Y2KBOX-PROF-JIT host capture to be mapped to modules such as win32k.sys or
+  vmx_fb.sys. The query is best-effort; kmod-map reports unavailable if XP
+  rejects it. This is an OS-provided module list, not guest-memory scanning.
+  The inventory is written once per process and shares the same 256 KiB file
+  cap; it does not create guest-PC samples on Linux/KVM hosts.
 - y2kbox-telem-stage reports inclusive per-interval count/total kilocycles:
   d=draw, s=render state, x=texture state, r=resource creation, l=Lock,
   p=Present, z=Reset, b=BeginScene, e=EndScene, u=Unlock (tracked resources only). D3D8 and D3D9
@@ -153,6 +174,11 @@ Optional D3D diagnostics (off by default):
   CPU x10 values. valid/system_valid indicate whether the respective interval
   delta is available; scan=1 means the system thread snapshot succeeded.
   The telemetry flusher thread is excluded from top-thread ranking.
+- y2kbox-telem-cpu-detail splits CPU time into process kernel/user (pk/pu),
+  system kernel/user (sk/su), and the busiest thread in kernel/user mode
+  (topk/topu, each TID:x10). These are GetProcessTimes/GetThreadTimes
+  accounting intervals, not instruction samples; kernel time can include
+  driver and Windows kernel work but does not identify a particular module.
 - y2kbox-telem-draw reports calls/primitives by D3D primitive type:
   pt=point list, ll=line list, ls=line strip, tl=triangle list,
   ts=triangle strip, tf=triangle fan, other=unrecognized type.

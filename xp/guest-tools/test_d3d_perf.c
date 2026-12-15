@@ -122,6 +122,26 @@ static HRESULT WINAPI fake_apply(void *self, DWORD token)
     return S_OK;
 }
 
+static char stack_test_text[192];
+static char stack_test_status[24];
+
+static __attribute__((noinline)) void stack_capture_inner(void)
+{
+    volatile int keep_frame = 0;
+    format_d3d8_user_stack(stack_test_text, sizeof(stack_test_text),
+                           stack_test_status, sizeof(stack_test_status));
+    keep_frame++;
+    (void)keep_frame;
+}
+
+static __attribute__((noinline)) void stack_capture_outer(void)
+{
+    volatile int keep_frame = 0;
+    stack_capture_inner();
+    keep_frame++;
+    (void)keep_frame;
+}
+
 static DWORD WINAPI producer(void *arg)
 {
     unsigned i;
@@ -145,6 +165,22 @@ int main(void)
     void **device = device_slots;
     unsigned i;
     DWORD wait;
+
+    if (cpu_delta_x10(10000000ull, 0, 1000) != 1000 ||
+        cpu_delta_x10(5000000ull, 0, 1000) != 500 ||
+        cpu_delta_x10(100ull, 200ull, 1000) != 0 ||
+        cpu_delta_x10(100ull, 0, 0) != 0) {
+        return 21;
+    }
+
+    stack_capture_outer();
+    if ((strcmp(stack_test_status, "ok") != 0 &&
+         strcmp(stack_test_status, "partial") != 0) ||
+        !stack_test_text[0] || strcmp(stack_test_text, "unavailable") == 0) {
+        fprintf(stderr, "D3D8 stack capture failed: status=%s frames=%s\n",
+                stack_test_status, stack_test_text);
+        return 35;
+    }
 
     y2kbox_d3d_perf_attach_d3d8(first);
     if (patch_calls || g_enabled_state != 1) {
@@ -413,10 +449,23 @@ int main(void)
         }
         rpc_calls = 0;
         report_guest_cpu(1000);
-        if (rpc_calls != 1 || !strstr(last_rpc, "y2kbox-telem-cpu") ||
-            !strstr(last_rpc, "process_x10=") || !strstr(last_rpc, "system_x10=") ||
-            !strstr(last_rpc, "top1=") || !strstr(last_rpc, "seq8=") ||
-            !strstr(last_rpc, "seq9=") || !strstr(last_rpc, "scan=")) {
+        if (rpc_calls != 2 ||
+            !strstr(rpc_history[0], "y2kbox-telem-cpu ") ||
+            !strstr(rpc_history[0], "process_x10=") ||
+            !strstr(rpc_history[0], "system_x10=") ||
+            !strstr(rpc_history[0], "top1=") ||
+            !strstr(rpc_history[0], "seq8=") ||
+            !strstr(rpc_history[0], "seq9=") ||
+            !strstr(rpc_history[0], "scan=") ||
+            !strstr(rpc_history[1], "y2kbox-telem-cpu-detail ") ||
+            !strstr(rpc_history[1], "pk=") ||
+            !strstr(rpc_history[1], "pu=") ||
+            !strstr(rpc_history[1], "sk=") ||
+            !strstr(rpc_history[1], "su=") ||
+            !strstr(rpc_history[1], "topk=") ||
+            !strstr(rpc_history[1], "topu=")) {
+            fprintf(stderr, "guest CPU telemetry serialization failed: calls=%u compact=%s detail=%s\\n",
+                    rpc_calls, rpc_history[0], rpc_history[1]);
             return 31;
         }
         rpc_calls = 0;
