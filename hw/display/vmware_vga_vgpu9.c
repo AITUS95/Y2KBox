@@ -1537,6 +1537,7 @@ bool vmsvga3d_d3d9_light(const SVGA3dLightData *light,
         d3d_light->type = D3D9_LIGHT_POINT;
         break;
     case SVGA3D_LIGHTTYPE_SPOT1:
+    case SVGA3D_LIGHTTYPE_SPOT2:
         d3d_light->type = D3D9_LIGHT_SPOT;
         break;
     case SVGA3D_LIGHTTYPE_DIRECTIONAL:

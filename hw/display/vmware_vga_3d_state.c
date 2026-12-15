@@ -1180,6 +1180,7 @@ static bool vmsvga3d_state_set_light_data(struct vmsvga_state_s *s,
     if (context == NULL || data == NULL || index >= SVGA3D_NUM_LIGHTS ||
         (data->type != SVGA3D_LIGHTTYPE_POINT &&
          data->type != SVGA3D_LIGHTTYPE_SPOT1 &&
+         data->type != SVGA3D_LIGHTTYPE_SPOT2 &&
          data->type != SVGA3D_LIGHTTYPE_DIRECTIONAL)) {
         return false;
     }
