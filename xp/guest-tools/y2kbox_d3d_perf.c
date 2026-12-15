@@ -74,6 +74,7 @@ static volatile LONG g_discard_probe_sequence = 0;
 static const char *g_api = "d3d9";
 static volatile DWORD g_behavior = 0;
 static char g_exe_name[16] = "?";
+static unsigned long long g_process_start_time;
 
 /*
  * Lock classification is deliberately simple: resources created in
@@ -471,7 +472,7 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
     for (;;) {
         unsigned long long frames, fsum, fmax, ssum, psum, lsum, draws, locks;
         char vp[16];
-        char cmd[256];
+        char cmd[320];
         char reply[64];
         Y2KLockBucket lock_breakdown[2][Y2K_LOCK_TYPES][Y2K_LOCK_FLAGS];
         Y2KLockBucket submit_breakdown[2][Y2K_SUB_TYPES];
@@ -506,12 +507,13 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
         }
 
         format_vp_mode(g_behavior, vp, sizeof(vp));
-        /* Kept under the 256-byte RPCI command cap. Averages are in kilocycles per frame so they fit unsigned long. */
+        /* Keep the frame summary within the Guest Tools RPCI request limit. Averages are in kilocycles per frame so they fit unsigned long. */
         snprintf(cmd, sizeof(cmd),
-                 "log y2kbox-telem api=%s pid=%lu exe=%s vp=%s ms=%lu frames=%lu "
+                 "log y2kbox-telem api=%s pid=%lu born=%llu exe=%s vp=%s ms=%lu frames=%lu "
                  "frame_kc=%lu max_kc=%lu sub_kc=%lu present_kc=%lu "
                  "lock_kc=%lu locks=%lu draws=%lu",
-                 g_api, (unsigned long)GetCurrentProcessId(), g_exe_name, vp,
+                 g_api, (unsigned long)GetCurrentProcessId(),
+                 g_process_start_time, g_exe_name, vp,
                  (unsigned long)dt_ms, (unsigned long)frames,
                  (unsigned long)(fsum / frames / 1000ull),
                  (unsigned long)(fmax / 1000ull),
@@ -693,13 +695,16 @@ static int patch_device(void *dev, const Y2KSlotPatch *tbl, size_t n)
 
 static void report_device_init(const char *api, DWORD behavior, int patched)
 {
-    char cmd[128], reply[128];
+    char cmd[256], reply[128];
     DWORD saved_error = GetLastError();
     int rpc_ok;
 
     snprintf(cmd, sizeof(cmd),
-             "log y2kbox-telem-init api=%s behavior=0x%08lx hooks=%s",
-             api, (unsigned long)behavior, patched ? "ok" : "partial");
+             "log y2kbox-telem-init pid=%lu born=%llu exe=%s api=%s "
+             "behavior=0x%08lx hooks=%s",
+             (unsigned long)GetCurrentProcessId(), g_process_start_time,
+             g_exe_name, api,
+             (unsigned long)behavior, patched ? "ok" : "partial");
     rpc_ok = y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
     if (!rpc_ok || reply[0] != '1') {
         OutputDebugStringA("y2kbox-telem-init: RPCI log request failed\n");
@@ -738,10 +743,18 @@ static void capture_exe_name(void)
 {
     char path[MAX_PATH];
     const char *base;
+    FILETIME creation_time, exit_time, kernel_time, user_time;
+    ULARGE_INTEGER process_start_time;
     size_t i;
 
     if (GetModuleFileNameA(NULL, path, sizeof(path)) == 0) {
         return;
+    }
+    if (GetProcessTimes(GetCurrentProcess(), &creation_time, &exit_time,
+                        &kernel_time, &user_time)) {
+        process_start_time.LowPart = creation_time.dwLowDateTime;
+        process_start_time.HighPart = creation_time.dwHighDateTime;
+        g_process_start_time = process_start_time.QuadPart;
     }
     path[sizeof(path) - 1] = '\0';
     base = strrchr(path, '\\');
