@@ -4,8 +4,9 @@
 #include "y2kbox_d3d_perf.c"
 
 static unsigned rpc_calls, patch_calls;
-static char last_rpc[256];
-static char rpc_history[4][256];
+static char last_rpc[384];
+static char last_reply[64];
+static char rpc_history[4][384];
 static int fail_rpc, in_fake_lock, rpc_in_fake_lock;
 static HRESULT fake_lock_result = E_FAIL;
 static DWORD fake_vp;
@@ -28,7 +29,8 @@ int y2kbox_vmport_rpci(const char *cmd, char *out, size_t cap)
     }
     rpc_calls++;
     y2kbox_copy_str(last_rpc, sizeof(last_rpc), cmd);
-    y2kbox_copy_str(out, cap, "1 0");
+    y2kbox_copy_str(last_reply, sizeof(last_reply), "1 0");
+    y2kbox_copy_str(out, cap, last_reply);
     return !fail_rpc;
 }
 
@@ -74,6 +76,30 @@ static HRESULT WINAPI fake_set_state(void *self, UINT state, DWORD value)
         fake_vp = value;
     }
     return S_OK;
+}
+
+static HRESULT WINAPI fake_unlock(void *self)
+{
+    (void)self;
+    return S_OK;
+}
+
+static HRESULT WINAPI fake_scene(void *self)
+{
+    (void)self;
+    return S_OK;
+}
+
+static HRESULT WINAPI fake_draw(void *self, UINT type, UINT start, UINT count)
+{
+    (void)self; (void)type; (void)start; (void)count;
+    return S_OK;
+}
+
+static HRESULT WINAPI fake_cooperative(void *self)
+{
+    (void)self;
+    return fail_device_call ? E_FAIL : S_OK;
 }
 
 static HRESULT WINAPI fake_reset(void *self, void *params)
@@ -122,7 +148,24 @@ int main(void)
 
     y2kbox_d3d_perf_attach_d3d8(first);
     if (patch_calls || g_enabled_state != 1) {
-        return 1;
+        {
+            char diagnostic[512];
+            DWORD written = 0;
+            int n = snprintf(diagnostic, sizeof(diagnostic),
+                "telemetry gating test failed: patch_calls=%u enabled_state=%ld rpc_calls=%u command=%s response=%s\r\n",
+                patch_calls, (long)g_enabled_state, rpc_calls,
+                rpc_calls ? last_rpc : "(no RPC)",
+                rpc_calls ? last_reply : "(no response)");
+            if (n > 0 && (size_t)n < sizeof(diagnostic)) {
+                HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+                HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+                if (out && out != INVALID_HANDLE_VALUE) WriteFile(out, diagnostic, (DWORD)n, &written, NULL);
+                if (err && err != INVALID_HANDLE_VALUE) WriteFile(err, diagnostic, (DWORD)n, &written, NULL);
+            }
+            fflush(stdout);
+            fflush(stderr);
+        }
+        return 101;
     }
     note_resource(first, K_VB8, 1);
     note_resource(collision, K_VB8, 1);
@@ -181,9 +224,16 @@ int main(void)
     rpc_calls = 0;
     report_lock_breakdown(max, 0xfffffffful);
     if (rpc_calls != 1 || strlen(last_rpc) >= sizeof(last_rpc) ||
-        !strstr(last_rpc, "api=9 type=ts") ||
+        !strstr(last_rpc, "api=9 ") || !strstr(last_rpc, "type=ts") ||
         !strstr(last_rpc, "18446744073709551615/18446744073709551615") ||
         !strstr(last_rpc, "partial=1")) {
+        fprintf(stderr,
+                "lock breakdown serialization failed: rpc_calls=%u len=%lu "
+                "api=%d max_value=%d partial=%d command=%s\\n",
+                rpc_calls, (unsigned long)strlen(last_rpc),
+                strstr(last_rpc, "api=9 ") != NULL,
+                strstr(last_rpc, "18446744073709551615/18446744073709551615") != NULL,
+                strstr(last_rpc, "partial=1") != NULL, last_rpc);
         return 7;
     }
     device_slots[51] = (void *)fake_get_state;
@@ -227,7 +277,9 @@ int main(void)
     submit[0][Y2K_SUB_DRAW].cycles = ULLONG_MAX;
     rpc_calls = 0;
     report_submit_breakdown(submit, 0xfffffffful);
-    if (rpc_calls != 1 || !strstr(last_rpc, "api=8 d=18446744073709551615/")) {
+    if (rpc_calls != 1 || !strstr(last_rpc, "api=8 ") ||
+        !strstr(last_rpc, "seq=") ||
+        !strstr(last_rpc, "d=18446744073709551615/")) {
         return 11;
     }
     vp[Y2K_VP_APPLY][Y2K_VP_UNKNOWN] = 1;
@@ -292,6 +344,132 @@ int main(void)
         !strstr(rpc_history[1], "hr=0x00000000")) {
         return 19;
     }
-    puts("D3D lock, VP sampling, submission and bounded DISCARD markers OK");
+    {
+        unsigned long long samples[] = {4000, 1000, 3000, 2000};
+        if (frame_percentile_kc(samples, 4, 50) != 2 ||
+            frame_percentile_kc(samples, 4, 90) != 4 ||
+            frame_percentile_kc(samples, 4, 99) != 4) {
+            return 20;
+        }
+        rpc_calls = 0;
+        InterlockedExchange(&g_present_sequence[0], 7);
+        report_frame_percentiles(0, samples, 4);
+        if (rpc_calls != 1 || !strstr(last_rpc, "seq=7") ||
+            !strstr(last_rpc, "p50_kc=2") || !strstr(last_rpc, "p90_kc=4") ||
+            !strstr(last_rpc, "p99_kc=4") || !strstr(last_rpc, "max_kc=4") ||
+            !strstr(last_rpc, "hitch2x=0") || !strstr(last_rpc, "hitch3x=0")) {
+            return 21;
+        }
+        memset(g_stage, 0, sizeof(g_stage));
+        add_submit(400, 0, Y2K_SUB_DRAW);
+        add_lock(25, 1, 0, Y2K_LOCK_VB, Y2K_D3DLOCK_DISCARD);
+        add_stage(0, Y2K_STAGE_BEGIN, 50);
+        add_stage(0, Y2K_STAGE_END, 60);
+        add_stage(0, Y2K_STAGE_UNLOCK, 70);
+        if (g_stage[0][Y2K_STAGE_DRAW].cycles != 400 ||
+            g_stage[0][Y2K_STAGE_LOCK].count != 1 ||
+            g_stage[0][Y2K_STAGE_LOCK].cycles != 25 ||
+            g_stage[0][Y2K_STAGE_BEGIN].cycles != 50 ||
+            g_stage[0][Y2K_STAGE_END].cycles != 60 ||
+            g_stage[0][Y2K_STAGE_UNLOCK].cycles != 70) {
+            return 22;
+        }
+        {
+            unsigned long long hitch_samples[] = {1000, 1000, 2000, 8000};
+            rpc_calls = 0;
+            InterlockedExchange(&g_present_sequence[0], 8);
+            report_frame_percentiles(0, hitch_samples, 4);
+            if (rpc_calls != 1 || !strstr(last_rpc, "seq=8") ||
+                !strstr(last_rpc, "max_kc=8") ||
+                !strstr(last_rpc, "hitch2x=1") || !strstr(last_rpc, "hitch3x=1")) {
+                return 28;
+            }
+        }
+        rpc_calls = 0;
+        report_stage_breakdown(g_stage, 0);
+        if (rpc_calls != 1 || !strstr(last_rpc, "seq=8") || !strstr(last_rpc, "b=1/") ||
+            !strstr(last_rpc, "e=1/") || !strstr(last_rpc, "u=1/")) {
+            return 29;
+        }
+        {
+            Y2KPresentParameters params = {0};
+            params.width = 640;
+            params.height = 480;
+            params.format = 21;
+            params.backbuffer_count = 1;
+            params.swap_effect = 1;
+            params.device_window = (HWND)0x1234;
+            params.windowed = TRUE;
+            params.enable_auto_depth_stencil = TRUE;
+            params.auto_depth_stencil_format = 75;
+            params.presentation_interval = 1;
+            rpc_calls = 0;
+            report_device_init("d3d8", 0x40, 1, 0, 1, (HWND)0x1234, &params, 1234567);
+            if (rpc_calls != 1 || !strstr(last_rpc, "api=d3d8") ||
+                !strstr(last_rpc, "p=640x480") || !strstr(last_rpc, "fmt=21") ||
+                !strstr(last_rpc, "h=ok")) {
+                return 30;
+            }
+        }
+        rpc_calls = 0;
+        report_guest_cpu(1000);
+        if (rpc_calls != 1 || !strstr(last_rpc, "y2kbox-telem-cpu") ||
+            !strstr(last_rpc, "process_x10=") || !strstr(last_rpc, "system_x10=") ||
+            !strstr(last_rpc, "top1=") || !strstr(last_rpc, "seq8=") ||
+            !strstr(last_rpc, "seq9=") || !strstr(last_rpc, "scan=")) {
+            return 31;
+        }
+        rpc_calls = 0;
+        report_device_event(0, "coop", E_FAIL);
+        report_device_event(0, "coop", E_FAIL);
+        report_device_event(0, "coop", S_OK);
+        if (rpc_calls != 2 || !strstr(rpc_history[0], "event=coop hr=0x80004005") ||
+            !strstr(rpc_history[1], "event=coop hr=0x00000000")) {
+            return 23;
+        }
+    }
+    g_orig_hook_VB8Unlock = (void *)fake_unlock;
+    g_orig_hook_D8DrawPrimitive = (void *)fake_draw;
+    g_orig_hook_D8BeginScene = (void *)fake_scene;
+    g_orig_hook_D8EndScene = (void *)fake_scene;
+    memset(g_stage, 0, sizeof(g_stage));
+    if (hook_D8DrawPrimitive(&device, 4, 0, 12) != S_OK ||
+        g_draw_primitive[0][4].calls != 1 ||
+        g_draw_primitive[0][4].primitives != 12) {
+        return 32;
+    }
+    rpc_calls = 0;
+    report_draw_breakdown(g_draw_primitive, GetTickCount());
+    if (rpc_calls != 1 || !strstr(last_rpc, "seq=8") ||
+        !strstr(last_rpc, "tl=1/12")) return 33;
+    rpc_calls = 0;
+    add_resource_event(0, K_TEX8, E_FAIL);
+    add_resource_event(0, K_VB8, S_OK);
+    report_resource_stats(g_resource_stats, GetTickCount());
+    if (rpc_calls != 1 || !strstr(last_rpc, "seq=8") ||
+        !strstr(last_rpc, "tex=0/1") || !strstr(last_rpc, "vb=1/0")) return 34;
+    if (hook_VB8Unlock(first) != S_OK || hook_D8BeginScene(&device) != S_OK ||
+        hook_D8EndScene(&device) != S_OK ||
+        g_stage[0][Y2K_STAGE_UNLOCK].count != 1 ||
+        g_stage[0][Y2K_STAGE_BEGIN].count != 1 ||
+        g_stage[0][Y2K_STAGE_END].count != 1) {
+        return 24;
+    }
+    g_orig_hook_D8TestCooperativeLevel = (void *)fake_cooperative;
+    fail_device_call = 1;
+    rpc_calls = 0;
+    if (hook_D8TestCooperativeLevel(&device) != E_FAIL || rpc_calls != 1 ||
+        !strstr(last_rpc, "event=coop hr=0x80004005")) {
+        return 25;
+    }
+    rpc_calls = 0;
+    hook_D8TestCooperativeLevel(&device);
+    if (rpc_calls != 0) return 26;
+    fail_device_call = 0;
+    if (hook_D8TestCooperativeLevel(&device) != S_OK || rpc_calls != 1 ||
+        !strstr(last_rpc, "event=coop hr=0x00000000")) {
+        return 27;
+    }
+    puts("D3D lock/unlock, scene, device state, CPU, stage attribution, frame percentiles and bounded trace accounting OK");
     return 0;
 }

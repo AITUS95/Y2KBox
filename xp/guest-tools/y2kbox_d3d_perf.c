@@ -6,12 +6,20 @@
  * no per-call cost. When enabled it splits RDTSC cycles per frame into total
  * (Present to Present), D3D submission (draw/state/Present calls) and Lock
  * stalls. A lazily started thread sends compact frame and observed-lock
- * summaries about every second over VMPort GuestRPC. RDTSC under TCG is
- * virtual time, so cycle counts are only meaningful relative to each other.
+ * summaries about every second over VMPort GuestRPC. Stage summaries split
+ * inclusive API-boundary time into draw/state/texture/resource/lock/Present,
+ * scene, Unlock and Reset buckets. A bounded sample ring reports frame
+ * percentiles and hitch counts. Per-second guest CPU telemetry includes
+ * process, system and busiest-thread utilization. Device creation parameters
+ * and device-loss transitions are recorded. D3D8 slow-call traces are sampled
+ * per method and capped; failures are retained. RDTSC under TCG is virtual
+ * time, so cycle counts are relative measurements, not wall-clock durations.
+ * The standalone telemetry test runs on the Windows CI runner.
  */
 
 #include "y2kbox_d3d_perf.h"
 #include <stdio.h>
+#include <tlhelp32.h>
 
 #define Y2KBOX_TELEM_FLAG_PATH "C:\\y2kbox_d3d_telemetry.txt"
 #define Y2KBOX_DISCARD_PROBE_PATH "C:\\y2kbox_discard_probe.txt"
@@ -45,6 +53,16 @@ typedef struct {
     unsigned long long cycles;
 } Y2KLockBucket;
 
+typedef struct {
+    unsigned long long calls;
+    unsigned long long primitives;
+} Y2KDrawBucket;
+
+typedef struct {
+    unsigned long long created;
+    unsigned long long failed;
+} Y2KResourceBucket;
+
 enum { Y2K_LOCK_VB, Y2K_LOCK_IB, Y2K_LOCK_SURFACE, Y2K_LOCK_TYPES };
 enum { Y2K_LOCK_DISCARD, Y2K_LOCK_NOOVERWRITE, Y2K_LOCK_BOTH,
        Y2K_LOCK_OTHER, Y2K_LOCK_FLAGS };
@@ -53,6 +71,15 @@ enum { Y2K_SUB_DRAW, Y2K_SUB_TEXTURE, Y2K_SUB_STATE, Y2K_SUB_PRESENT,
 enum { Y2K_VP_INITIAL, Y2K_VP_SET, Y2K_VP_RESET, Y2K_VP_APPLY,
        Y2K_VP_PRESENT, Y2K_VP_SOURCES };
 enum { Y2K_VP_OFF, Y2K_VP_ON, Y2K_VP_UNKNOWN, Y2K_VP_VALUES };
+enum { Y2K_STAGE_DRAW, Y2K_STAGE_STATE, Y2K_STAGE_TEXTURE, Y2K_STAGE_RESOURCE,
+       Y2K_STAGE_LOCK, Y2K_STAGE_PRESENT, Y2K_STAGE_RESET, Y2K_STAGE_BEGIN, Y2K_STAGE_END,
+       Y2K_STAGE_UNLOCK, Y2K_STAGE_TYPES };
+#define Y2K_FRAME_SAMPLE_CAP 128
+#define Y2K_D3D8_TRACE_TRIGGER "C:\\y2kbox_d3d9_trace.txt"
+#define Y2K_D3D8_TRACE_PATH "C:\\y2kbox_d3d8_trace.txt"
+#define Y2K_D3D8_TRACE_MAX_BYTES (256u * 1024u)
+#define Y2K_D3D8_TRACE_MAX_RECORDS 256
+#define Y2K_D3D8_TRACE_SLOW_CYCLES 5000000ull
 
 static volatile LONG g_enabled_state = 0; /* 0 = unchecked, 1 = off, 2 = on */
 
@@ -60,11 +87,19 @@ static volatile LONG g_stat_lock = 0;
 static unsigned long long g_frames, g_frame_sum, g_frame_max;
 static unsigned long long g_submit_sum, g_present_sum, g_lock_sum;
 static unsigned long long g_draws, g_locks;
-static unsigned long long g_last_present_t0;
+/* Present clocks are stored per API with the bounded frame sample ring. */
 /* Counts every observed hook call, independent of the lossy resource table. */
 static Y2KLockBucket g_lock_breakdown[2][Y2K_LOCK_TYPES][Y2K_LOCK_FLAGS];
 static Y2KLockBucket g_submit_breakdown[2][Y2K_SUB_TYPES];
 static unsigned long long g_vp_samples[Y2K_VP_SOURCES][Y2K_VP_VALUES];
+static Y2KLockBucket g_stage[2][Y2K_STAGE_TYPES];
+static Y2KDrawBucket g_draw_primitive[2][7];
+static Y2KResourceBucket g_resource_stats[2][4];
+static unsigned long long g_frame_samples[2][Y2K_FRAME_SAMPLE_CAP];
+static unsigned g_frame_sample_count[2], g_frame_sample_next[2];
+static unsigned long long g_last_present_t0[2];
+static volatile LONG g_d3d8_trace_state, g_d3d8_trace_records;
+static volatile LONG g_d3d8_trace_last_bucket[32];
 
 static volatile LONG g_flusher_started = 0;
 static volatile LONG g_discard_probe_enabled = 0;
@@ -75,6 +110,175 @@ static const char *g_api = "d3d9";
 static volatile DWORD g_behavior = 0;
 static char g_exe_name[16] = "?";
 static unsigned long long g_process_start_time;
+static volatile LONG g_present_sequence[2];
+static volatile LONG g_device_last_coop_hr[2];
+static DWORD g_flusher_thread_id;
+#define Y2K_THREAD_SAMPLE_CAP 128
+typedef struct { DWORD tid; unsigned long long created; unsigned long long cpu; } Y2KThreadSample;
+static Y2KThreadSample g_thread_samples[Y2K_THREAD_SAMPLE_CAP];
+static unsigned long long g_process_cpu_previous;
+static int g_process_cpu_valid;
+static unsigned long long g_system_total_previous, g_system_idle_previous;
+static int g_system_cpu_valid;
+
+static unsigned long long filetime_value(const FILETIME *ft)
+{
+    return ((unsigned long long)ft->dwHighDateTime << 32) | ft->dwLowDateTime;
+}
+
+/* One sample per second. CPU values are tenths of one guest vCPU (1000 = 100%). */
+static void report_guest_cpu(DWORD elapsed_ms)
+{
+    FILETIME created, exited, kernel, user;
+    unsigned long long process_cpu = 0;
+    unsigned long process_x10 = 0;
+    unsigned process_valid = 0, system_valid = 0, thread_count = 0, thread_scan = 0;
+    unsigned long system_x10 = 0;
+    DWORD top_tid[3] = {0, 0, 0};
+    unsigned long top_x10[3] = {0, 0, 0};
+    HANDLE snapshot;
+    THREADENTRY32 entry;
+    char cmd[320], reply[64];
+    int n;
+
+    {
+        FILETIME idle_time, kernel_time, user_time;
+        BOOL have_times = FALSE;
+        /* XP lacks GetSystemTimes; use its ntdll processor counters first. */
+        typedef struct {
+            LARGE_INTEGER IdleTime, KernelTime, UserTime, DpcTime, InterruptTime;
+            ULONG InterruptCount;
+        } Y2KProcessorPerformanceInformation;
+        typedef LONG (NTAPI *Y2KNtQuerySystemInformationFn)(ULONG, PVOID, ULONG, PULONG);
+        HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+        Y2KNtQuerySystemInformationFn query = ntdll ?
+            (Y2KNtQuerySystemInformationFn)GetProcAddress(ntdll, "NtQuerySystemInformation") : NULL;
+        if (query) {
+            Y2KProcessorPerformanceInformation info;
+            if (query(8 /* SystemProcessorPerformanceInformation */, &info, sizeof(info), NULL) >= 0) {
+                ULARGE_INTEGER value;
+                value.QuadPart = (unsigned long long)info.IdleTime.QuadPart;
+                idle_time.dwLowDateTime = value.LowPart; idle_time.dwHighDateTime = value.HighPart;
+                value.QuadPart = (unsigned long long)info.KernelTime.QuadPart;
+                kernel_time.dwLowDateTime = value.LowPart; kernel_time.dwHighDateTime = value.HighPart;
+                value.QuadPart = (unsigned long long)info.UserTime.QuadPart;
+                user_time.dwLowDateTime = value.LowPart; user_time.dwHighDateTime = value.HighPart;
+                have_times = TRUE;
+            }
+        }
+        if (!have_times) {
+            typedef BOOL (WINAPI *Y2KGetSystemTimesFn)(LPFILETIME, LPFILETIME, LPFILETIME);
+            HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
+            Y2KGetSystemTimesFn get_system_times = kernel32 ?
+                (Y2KGetSystemTimesFn)GetProcAddress(kernel32, "GetSystemTimes") : NULL;
+            if (get_system_times) have_times = get_system_times(&idle_time, &kernel_time, &user_time);
+        }
+        if (have_times) {
+            unsigned long long idle = filetime_value(&idle_time);
+            unsigned long long total = filetime_value(&kernel_time) + filetime_value(&user_time);
+            if (g_system_cpu_valid && elapsed_ms && total >= g_system_total_previous &&
+                idle >= g_system_idle_previous && total - g_system_total_previous >= idle - g_system_idle_previous) {
+                system_x10 = (unsigned long)(((total - g_system_total_previous) -
+                    (idle - g_system_idle_previous)) / ((unsigned long long)elapsed_ms * 10ull));
+                system_valid = 1;
+            }
+            g_system_total_previous = total;
+            g_system_idle_previous = idle;
+            g_system_cpu_valid = 1;
+        }
+    }
+
+    if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+        process_cpu = filetime_value(&kernel) + filetime_value(&user);
+        if (g_process_cpu_valid && elapsed_ms != 0 && process_cpu >= g_process_cpu_previous) {
+            process_x10 = (unsigned long)((process_cpu - g_process_cpu_previous) /
+                                          ((unsigned long long)elapsed_ms * 10ull));
+            process_valid = 1;
+        }
+        g_process_cpu_previous = process_cpu;
+        g_process_cpu_valid = 1;
+    }
+
+    snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot != INVALID_HANDLE_VALUE) {
+        thread_scan = 1;
+        entry.dwSize = sizeof(entry);
+        if (Thread32First(snapshot, &entry)) {
+            do {
+                if (entry.th32OwnerProcessID == GetCurrentProcessId()) {
+                    HANDLE thread;
+                    FILETIME tc, te, tk, tu;
+                    unsigned long long born, cpu;
+                    unsigned slot;
+                    if (entry.th32ThreadID == g_flusher_thread_id) continue;
+                    thread_count++;
+                    thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, entry.th32ThreadID);
+                    if (!thread) continue;
+                    if (GetThreadTimes(thread, &tc, &te, &tk, &tu)) {
+                        unsigned j;
+                        born = filetime_value(&tc);
+                        cpu = filetime_value(&tk) + filetime_value(&tu);
+                        slot = entry.th32ThreadID % Y2K_THREAD_SAMPLE_CAP;
+                        if (elapsed_ms && g_thread_samples[slot].tid == entry.th32ThreadID &&
+                            g_thread_samples[slot].created == born && cpu >= g_thread_samples[slot].cpu) {
+                            unsigned long pct_x10 = (unsigned long)((cpu - g_thread_samples[slot].cpu) /
+                                ((unsigned long long)elapsed_ms * 10ull));
+                            for (j = 0; j < 3; j++) {
+                                if (pct_x10 > top_x10[j]) {
+                                    unsigned k;
+                                    for (k = 2; k > j; k--) {
+                                        top_x10[k] = top_x10[k - 1];
+                                        top_tid[k] = top_tid[k - 1];
+                                    }
+                                    top_x10[j] = pct_x10;
+                                    top_tid[j] = entry.th32ThreadID;
+                                    break;
+                                }
+                            }
+                        }
+                        g_thread_samples[slot].tid = entry.th32ThreadID;
+                        g_thread_samples[slot].created = born;
+                        g_thread_samples[slot].cpu = cpu;
+                    }
+                    CloseHandle(thread);
+                }
+            } while (Thread32Next(snapshot, &entry));
+        }
+        CloseHandle(snapshot);
+    }
+
+    n = snprintf(cmd, sizeof(cmd),
+        "log y2kbox-telem-cpu pid=%lu born=%llu exe=%s ms=%lu valid=%u process_x10=%lu system_valid=%u system_x10=%lu "
+        "threads=%u scan=%u seq8=%lu seq9=%lu top1=%lu:%lu top2=%lu:%lu top3=%lu:%lu",
+        (unsigned long)GetCurrentProcessId(), g_process_start_time, g_exe_name,
+        (unsigned long)elapsed_ms, process_valid, process_x10, system_valid, system_x10, thread_count, thread_scan,
+        (unsigned long)InterlockedCompareExchange(&g_present_sequence[0], 0, 0),
+        (unsigned long)InterlockedCompareExchange(&g_present_sequence[1], 0, 0),
+        (unsigned long)top_tid[0], top_x10[0], (unsigned long)top_tid[1], top_x10[1],
+        (unsigned long)top_tid[2], top_x10[2]);
+    if (n > 0 && (size_t)n < sizeof(cmd)) y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
+}
+
+static void report_device_event(unsigned api, const char *event, HRESULT hr)
+{
+    char cmd[256], reply[64];
+    int n;
+    /*
+     * Cooperative-level transitions are de-duplicated independently from
+     * Reset results. Reset is an operation outcome, not a device-state
+     * sample, and must not suppress the next TestCooperativeLevel event.
+     */
+    if (event[0] != 'r' &&
+        InterlockedExchange(&g_device_last_coop_hr[api], (LONG)hr) == (LONG)hr) {
+        return;
+    }
+    n = snprintf(cmd, sizeof(cmd),
+        "log y2kbox-telem-device pid=%lu born=%llu exe=%s api=%u event=%s hr=0x%08lx seq=%lu",
+        (unsigned long)GetCurrentProcessId(), g_process_start_time, g_exe_name, api + 8,
+        event, (unsigned long)(DWORD)hr,
+        (unsigned long)InterlockedCompareExchange(&g_present_sequence[api], 0, 0));
+    if (n > 0 && (size_t)n < sizeof(cmd)) y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
+}
 
 /*
  * Lock classification is deliberately simple: resources created in
@@ -105,6 +309,103 @@ static void stat_unlock(void)
     InterlockedExchange(&g_stat_lock, 0);
 }
 
+/* Sparse, guest-file-only D3D8 trace: failed/slow calls, with hard caps. */
+static int d3d8_trace_enabled(void)
+{
+    LONG state = InterlockedCompareExchange(&g_d3d8_trace_state, 0, 0);
+    if (state == 0) {
+        DWORD attrs = GetFileAttributesA(Y2K_D3D8_TRACE_TRIGGER);
+        state = (attrs != INVALID_FILE_ATTRIBUTES &&
+                 !(attrs & FILE_ATTRIBUTE_DIRECTORY)) ? 2 : 1;
+        InterlockedExchange(&g_d3d8_trace_state, state);
+    }
+    return state == 2;
+}
+
+static void trace_d3d8_call(const char *method, unsigned long long cycles, HRESULT hr)
+{
+    char line[384];
+    HANDLE file, mutex;
+    DWORD size, written = 0, wait_result;
+    LONG record;
+    int n;
+    if (!d3d8_trace_enabled() ||
+        (SUCCEEDED(hr) && cycles < Y2K_D3D8_TRACE_SLOW_CYCLES)) return;
+    if (SUCCEEDED(hr)) {
+        unsigned long hash = 2166136261ul;
+        const unsigned char *p = (const unsigned char *)method;
+        LONG bucket = (LONG)(GetTickCount() / 1000u) + 1;
+        LONG previous;
+        while (*p) hash = (hash ^ *p++) * 16777619ul;
+        previous = InterlockedExchange(&g_d3d8_trace_last_bucket[hash % 32u], bucket);
+        if (previous == bucket) return;
+    }
+    record = InterlockedIncrement(&g_d3d8_trace_records);
+    if (record > Y2K_D3D8_TRACE_MAX_RECORDS) return;
+    n = snprintf(line, sizeof(line),
+                 "[pid=%lu born=%llu exe=%s tid=%lu frame=%lu] %s cycles=%llu hr=0x%08lx\r\n",
+                 (unsigned long)GetCurrentProcessId(), g_process_start_time, g_exe_name,
+                 (unsigned long)GetCurrentThreadId(),
+                 (unsigned long)InterlockedCompareExchange(&g_present_sequence[0], 0, 0),
+                 method, cycles, (unsigned long)(DWORD)hr);
+    if (n <= 0 || (size_t)n >= sizeof(line)) return;
+    /* AppInit_DLLs loads this probe into many processes. A named mutex keeps
+     * the shared file cap and append records safe across those processes. */
+    mutex = CreateMutexA(NULL, FALSE, "Y2KBox.D3D8Trace.v1");
+    if (!mutex) return;
+    /* Never stall a game's render thread behind another process's trace write. */
+    wait_result = WaitForSingleObject(mutex, 0);
+    if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED) {
+        CloseHandle(mutex);
+        return;
+    }
+    file = CreateFileA(Y2K_D3D8_TRACE_PATH, FILE_APPEND_DATA,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                       OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file != INVALID_HANDLE_VALUE) {
+        size = GetFileSize(file, NULL);
+        if (size != INVALID_FILE_SIZE && size <= Y2K_D3D8_TRACE_MAX_BYTES &&
+            (DWORD)n <= Y2K_D3D8_TRACE_MAX_BYTES - size) {
+            WriteFile(file, line, (DWORD)n, &written, NULL);
+        }
+        CloseHandle(file);
+    }
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+}
+
+static void add_stage(unsigned api, unsigned stage, unsigned long long cycles)
+{
+    stat_lock();
+    g_stage[api][stage].count++;
+    g_stage[api][stage].cycles += cycles;
+    stat_unlock();
+}
+
+static void add_resource_event(unsigned api, unsigned kind, HRESULT hr)
+{
+    stat_lock();
+    if (SUCCEEDED(hr)) g_resource_stats[api][kind % 4u].created++;
+    else g_resource_stats[api][kind % 4u].failed++;
+    stat_unlock();
+}
+
+static void add_draw_submit(unsigned long long cycles, unsigned api,
+                            unsigned primitive_type, unsigned primitive_count)
+{
+    unsigned bucket = primitive_type <= 6u ? primitive_type : 0u;
+    stat_lock();
+    g_submit_sum += cycles;
+    g_draws++;
+    g_submit_breakdown[api][Y2K_SUB_DRAW].count++;
+    g_submit_breakdown[api][Y2K_SUB_DRAW].cycles += cycles;
+    g_stage[api][Y2K_STAGE_DRAW].count++;
+    g_stage[api][Y2K_STAGE_DRAW].cycles += cycles;
+    g_draw_primitive[api][bucket].calls++;
+    g_draw_primitive[api][bucket].primitives += primitive_count;
+    stat_unlock();
+}
+
 static void add_submit(unsigned long long cycles, unsigned api, unsigned type)
 {
     stat_lock();
@@ -112,6 +413,13 @@ static void add_submit(unsigned long long cycles, unsigned api, unsigned type)
     g_draws += type == Y2K_SUB_DRAW;
     g_submit_breakdown[api][type].count++;
     g_submit_breakdown[api][type].cycles += cycles;
+    {
+        unsigned stage = type == Y2K_SUB_DRAW ? Y2K_STAGE_DRAW :
+                         type == Y2K_SUB_TEXTURE ? Y2K_STAGE_TEXTURE :
+                         Y2K_STAGE_STATE;
+        g_stage[api][stage].count++;
+        g_stage[api][stage].cycles += cycles;
+    }
     stat_unlock();
 }
 
@@ -145,6 +453,8 @@ static void add_lock(unsigned long long cycles, int tracked,
     }
     g_lock_breakdown[api][type][flag].count++;
     g_lock_breakdown[api][type][flag].cycles += cycles;
+    g_stage[api][Y2K_STAGE_LOCK].count++;
+    g_stage[api][Y2K_STAGE_LOCK].cycles += cycles;
     stat_unlock();
 }
 
@@ -242,7 +552,9 @@ static void discard_probe_end(LONG seq, int begin_ok, unsigned long long start,
         HRESULT hr; \
         t0 = y2k_rdtsc(); \
         hr = orig ARGS; \
-        add_lock(y2k_rdtsc() - t0, tracked, API, TYPE, flags); \
+        { unsigned long long elapsed = y2k_rdtsc() - t0; \
+          add_lock(elapsed, tracked, API, TYPE, flags); \
+          if ((API) == 0) trace_d3d8_call(#fn, elapsed, hr); } \
         return hr; \
     }
 
@@ -273,6 +585,7 @@ LOCK_HOOK(hook_Surf8Lock, SURF_LOCK_PARAMS, SURF_LOCK_ARGS, 0, Y2K_LOCK_SURFACE)
             discard_probe_end(seq, begin_ok, t0, t1, hr); \
         } \
         add_lock(t1 - t0, tracked, API, TYPE, flags); \
+        if ((API) == 0) trace_d3d8_call(#fn, t1 - t0, hr); \
         return hr; \
     }
 
@@ -295,6 +608,39 @@ static const Y2KSlotPatch g_lock_patch[K_COUNT] = {
     [K_IB8]   = { 11, (void *)hook_IB8Lock,   &g_orig_hook_IB8Lock },
 };
 
+#define UNLOCK_HOOK(fn, PARAMS, ARGS, API) \
+    static void *g_orig_##fn; \
+    static HRESULT WINAPI fn PARAMS \
+    { \
+        typedef HRESULT (WINAPI *fn##_pfn) PARAMS; \
+        unsigned long long t0 = y2k_rdtsc(); \
+        HRESULT hr = ((fn##_pfn)g_orig_##fn) ARGS; \
+        unsigned long long elapsed = y2k_rdtsc() - t0; \
+        add_stage(API, Y2K_STAGE_UNLOCK, elapsed); \
+        if ((API) == 0) trace_d3d8_call(#fn, elapsed, hr); \
+        return hr; \
+    }
+
+UNLOCK_HOOK(hook_Tex9Unlock, (void *self, UINT level), (self, level), 1)
+UNLOCK_HOOK(hook_Surf9Unlock, (void *self), (self), 1)
+UNLOCK_HOOK(hook_VB9Unlock, (void *self), (self), 1)
+UNLOCK_HOOK(hook_IB9Unlock, (void *self), (self), 1)
+UNLOCK_HOOK(hook_Tex8Unlock, (void *self, UINT level), (self, level), 0)
+UNLOCK_HOOK(hook_Surf8Unlock, (void *self), (self), 0)
+UNLOCK_HOOK(hook_VB8Unlock, (void *self), (self), 0)
+UNLOCK_HOOK(hook_IB8Unlock, (void *self), (self), 0)
+
+static const Y2KSlotPatch g_unlock_patch[K_COUNT] = {
+    [K_TEX9]  = { 20, (void *)hook_Tex9Unlock,  &g_orig_hook_Tex9Unlock },
+    [K_SURF9] = { 14, (void *)hook_Surf9Unlock, &g_orig_hook_Surf9Unlock },
+    [K_VB9]   = { 12, (void *)hook_VB9Unlock,   &g_orig_hook_VB9Unlock },
+    [K_IB9]   = { 12, (void *)hook_IB9Unlock,   &g_orig_hook_IB9Unlock },
+    [K_TEX8]  = { 17, (void *)hook_Tex8Unlock,  &g_orig_hook_Tex8Unlock },
+    [K_SURF8] = { 10, (void *)hook_Surf8Unlock, &g_orig_hook_Surf8Unlock },
+    [K_VB8]   = { 12, (void *)hook_VB8Unlock,   &g_orig_hook_VB8Unlock },
+    [K_IB8]   = { 12, (void *)hook_IB8Unlock,   &g_orig_hook_IB8Unlock },
+};
+
 static void note_resource(void *obj, Y2KResKind kind, int tracked)
 {
     size_t i = res_index(obj);
@@ -306,6 +652,8 @@ static void note_resource(void *obj, Y2KResKind kind, int tracked)
     InterlockedExchangePointer(&g_res_table[i], obj);
     y2kbox_patch_vtable_slot(obj, g_lock_patch[kind].slot,
                              g_lock_patch[kind].hook, g_lock_patch[kind].orig);
+    y2kbox_patch_vtable_slot(obj, g_unlock_patch[kind].slot,
+                             g_unlock_patch[kind].hook, g_unlock_patch[kind].orig);
 }
 
 static int usage_is_stall_prone(DWORD usage, UINT pool)
@@ -316,12 +664,17 @@ static int usage_is_stall_prone(DWORD usage, UINT pool)
 
 /* ---- Resource creation hooks ---- */
 
-#define CREATE_HOOK(fn, PARAMS, ARGS, OUT, KIND, TRACKED) \
+#define CREATE_HOOK(fn, API, PARAMS, ARGS, OUT, KIND, TRACKED) \
     static void *g_orig_##fn; \
     static HRESULT WINAPI fn PARAMS \
     { \
         typedef HRESULT (WINAPI *fn##_pfn) PARAMS; \
+        unsigned long long t0 = y2k_rdtsc(); \
         HRESULT hr = ((fn##_pfn)g_orig_##fn) ARGS; \
+        unsigned long long elapsed = y2k_rdtsc() - t0; \
+        add_resource_event(API, KIND, hr); \
+        add_stage(API, Y2K_STAGE_RESOURCE, elapsed); \
+        if ((API) == 0) trace_d3d8_call(#fn, elapsed, hr); \
         if (SUCCEEDED(hr) && (OUT) && *(OUT)) { \
             note_resource(*(OUT), (KIND), (TRACKED)); \
         } \
@@ -329,45 +682,45 @@ static int usage_is_stall_prone(DWORD usage, UINT pool)
     }
 
 /* D3D9 (extra trailing HANDLE* shared-handle argument) */
-CREATE_HOOK(hook_D9CreateTexture,
+CREATE_HOOK(hook_D9CreateTexture, 1,
             (void *self, UINT w, UINT h, UINT lv, DWORD usage, UINT fmt, UINT pool,
              void **out, HANDLE *sh),
             (self, w, h, lv, usage, fmt, pool, out, sh),
             out, K_TEX9, usage_is_stall_prone(usage, pool))
-CREATE_HOOK(hook_D9CreateVB,
+CREATE_HOOK(hook_D9CreateVB, 1,
             (void *self, UINT len, DWORD usage, DWORD fvf, UINT pool,
              void **out, HANDLE *sh),
             (self, len, usage, fvf, pool, out, sh),
             out, K_VB9, usage_is_stall_prone(usage, pool))
-CREATE_HOOK(hook_D9CreateIB,
+CREATE_HOOK(hook_D9CreateIB, 1,
             (void *self, UINT len, DWORD usage, UINT fmt, UINT pool,
              void **out, HANDLE *sh),
             (self, len, usage, fmt, pool, out, sh),
             out, K_IB9, usage_is_stall_prone(usage, pool))
-CREATE_HOOK(hook_D9CreateRT,
+CREATE_HOOK(hook_D9CreateRT, 1,
             (void *self, UINT w, UINT h, UINT fmt, UINT ms, DWORD msq, BOOL lockable,
              void **out, HANDLE *sh),
             (self, w, h, fmt, ms, msq, lockable, out, sh),
             out, K_SURF9, lockable)
-CREATE_HOOK(hook_D9CreateOffscreen,
+CREATE_HOOK(hook_D9CreateOffscreen, 1,
             (void *self, UINT w, UINT h, UINT fmt, UINT pool, void **out, HANDLE *sh),
             (self, w, h, fmt, pool, out, sh),
             out, K_SURF9, pool == Y2K_D3DPOOL_DEFAULT)
 
-CREATE_HOOK(hook_D8CreateTexture,
+CREATE_HOOK(hook_D8CreateTexture, 0,
             (void *self, UINT w, UINT h, UINT lv, DWORD usage, UINT fmt, UINT pool,
              void **out),
             (self, w, h, lv, usage, fmt, pool, out),
             out, K_TEX8, usage_is_stall_prone(usage, pool))
-CREATE_HOOK(hook_D8CreateVB,
+CREATE_HOOK(hook_D8CreateVB, 0,
             (void *self, UINT len, DWORD usage, DWORD fvf, UINT pool, void **out),
             (self, len, usage, fvf, pool, out),
             out, K_VB8, usage_is_stall_prone(usage, pool))
-CREATE_HOOK(hook_D8CreateIB,
+CREATE_HOOK(hook_D8CreateIB, 0,
             (void *self, UINT len, DWORD usage, UINT fmt, UINT pool, void **out),
             (self, len, usage, fmt, pool, out),
             out, K_IB8, usage_is_stall_prone(usage, pool))
-CREATE_HOOK(hook_D8CreateRT,
+CREATE_HOOK(hook_D8CreateRT, 0,
             (void *self, UINT w, UINT h, UINT fmt, UINT ms, BOOL lockable, void **out),
             (self, w, h, fmt, ms, lockable, out),
             out, K_SURF8, lockable)
@@ -391,17 +744,19 @@ static void report_lock_breakdown(
     for (api = 0; api < 2; api++) {
         for (type = 0; type < Y2K_LOCK_TYPES; type++) {
             const Y2KLockBucket *b = buckets[api][type];
-            char cmd[256], reply[64];
+            char cmd[320], reply[64];
             int n;
 
             if (!b[0].count && !b[1].count && !b[2].count && !b[3].count) {
                 continue;
             }
             n = snprintf(cmd, sizeof(cmd),
-                         "log y2kbox-telem-lock pid=%lu t=%lu api=%u type=%.2s "
+                         "log y2kbox-telem-lock pid=%lu t=%lu api=%u seq=%lu type=%.2s "
                          "d=%llu/%llu n=%llu/%llu b=%llu/%llu o=%llu/%llu partial=1",
                          (unsigned long)GetCurrentProcessId(), (unsigned long)now,
-                         api + 8, types[type],
+                         api + 8,
+                         (unsigned long)InterlockedCompareExchange(&g_present_sequence[api], 0, 0),
+                         types[type],
                          b[0].count, b[0].cycles, b[1].count, b[1].cycles,
                          b[2].count, b[2].cycles, b[3].count, b[3].cycles);
             if (n <= 0 || (size_t)n >= sizeof(cmd) ||
@@ -410,6 +765,66 @@ static void report_lock_breakdown(
                 OutputDebugStringA("y2kbox-telem-lock: RPCI log request failed\n");
             }
         }
+    }
+}
+
+static void report_draw_breakdown(const Y2KDrawBucket b[2][7], DWORD now)
+{
+    static const char *const keys[7] = {"other","pt","ll","ls","tl","ts","tf"};
+    unsigned api, i;
+    for (api = 0; api < 2; api++) {
+        char cmd[320], reply[64];
+        int n, pos, any = 0;
+        for (i = 0; i < 7; i++) any |= b[api][i].calls != 0;
+        if (!any) continue;
+        n = snprintf(cmd, sizeof(cmd),
+                     "log y2kbox-telem-draw pid=%lu born=%llu exe=%s t=%lu api=%u seq=%lu",
+                     (unsigned long)GetCurrentProcessId(), g_process_start_time,
+                     g_exe_name, (unsigned long)now, api + 8,
+                     (unsigned long)InterlockedCompareExchange(&g_present_sequence[api], 0, 0));
+        if (n <= 0 || (size_t)n >= sizeof(cmd)) continue;
+        pos = n;
+        for (i = 0; i < 7; i++) {
+            int added = snprintf(cmd + pos, sizeof(cmd) - (size_t)pos,
+                                 " %s=%lu/%lu", keys[i],
+                                 (unsigned long)b[api][i].calls,
+                                 (unsigned long)b[api][i].primitives);
+            if (added <= 0 || (size_t)added >= sizeof(cmd) - (size_t)pos) {
+                pos = -1; break;
+            }
+            pos += added;
+        }
+        if (pos > 0) y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
+    }
+}
+
+static void report_resource_stats(const Y2KResourceBucket b[2][4], DWORD now)
+{
+    static const char *const keys[4] = {"tex","surf","vb","ib"};
+    unsigned api, i;
+    for (api = 0; api < 2; api++) {
+        char cmd[320], reply[64];
+        int n, pos, any = 0;
+        for (i = 0; i < 4; i++) any |= b[api][i].created || b[api][i].failed;
+        if (!any) continue;
+        n = snprintf(cmd, sizeof(cmd),
+                     "log y2kbox-telem-resource pid=%lu born=%llu exe=%s t=%lu api=%u seq=%lu",
+                     (unsigned long)GetCurrentProcessId(), g_process_start_time,
+                     g_exe_name, (unsigned long)now, api + 8,
+                     (unsigned long)InterlockedCompareExchange(&g_present_sequence[api], 0, 0));
+        if (n <= 0 || (size_t)n >= sizeof(cmd)) continue;
+        pos = n;
+        for (i = 0; i < 4; i++) {
+            int added = snprintf(cmd + pos, sizeof(cmd) - (size_t)pos,
+                                 " %s=%lu/%lu", keys[i],
+                                 (unsigned long)b[api][i].created,
+                                 (unsigned long)b[api][i].failed);
+            if (added <= 0 || (size_t)added >= sizeof(cmd) - (size_t)pos) {
+                pos = -1; break;
+            }
+            pos += added;
+        }
+        if (pos > 0) y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
     }
 }
 
@@ -426,10 +841,11 @@ static void report_submit_breakdown(const Y2KLockBucket b[2][Y2K_SUB_TYPES],
             continue;
         }
         n = snprintf(cmd, sizeof(cmd),
-                     "log y2kbox-telem-sub pid=%lu t=%lu api=%u "
+                     "log y2kbox-telem-sub pid=%lu t=%lu api=%u seq=%lu "
                      "d=%llu/%llu x=%llu/%llu s=%llu/%llu p=%llu/%llu",
                      (unsigned long)GetCurrentProcessId(), (unsigned long)now,
                      api + 8,
+                     (unsigned long)InterlockedCompareExchange(&g_present_sequence[api], 0, 0),
                      b[api][0].count, b[api][0].cycles,
                      b[api][1].count, b[api][1].cycles,
                      b[api][2].count, b[api][2].cycles,
@@ -453,9 +869,10 @@ static void report_vp_samples(
             continue;
         }
         n = snprintf(cmd, sizeof(cmd),
-                     "log y2kbox-telem-vp pid=%lu t=%lu api=8 src=%s "
+                     "log y2kbox-telem-vp pid=%lu t=%lu api=8 seq=%lu src=%s "
                      "off=%llu on=%llu unknown=%llu partial=1",
                      (unsigned long)GetCurrentProcessId(), (unsigned long)now,
+                     (unsigned long)InterlockedCompareExchange(&g_present_sequence[0], 0, 0),
                      source[i], samples[i][0], samples[i][1], samples[i][2]);
         if (n <= 0 || (size_t)n >= sizeof(cmd) ||
             !y2kbox_vmport_rpci(cmd, reply, sizeof(reply)) || reply[0] != '1') {
@@ -464,10 +881,88 @@ static void report_vp_samples(
     }
 }
 
+static void report_stage_breakdown(const Y2KLockBucket stages[2][Y2K_STAGE_TYPES],
+                                   DWORD now)
+{
+    static const char *const keys[Y2K_STAGE_TYPES] = {"d","s","x","r","l","p","z","b","e","u"};
+    unsigned api, i;
+    for (api = 0; api < 2; api++) {
+        char cmd[320], reply[64];
+        int n, pos, any = 0;
+        for (i = 0; i < Y2K_STAGE_TYPES; i++) any |= stages[api][i].count != 0;
+        if (!any) continue;
+        n = snprintf(cmd, sizeof(cmd),
+                     "log y2kbox-telem-stage pid=%lu born=%llu exe=%s t=%lu api=%u seq=%lu inclusive=1",
+                     (unsigned long)GetCurrentProcessId(), g_process_start_time,
+                     g_exe_name, (unsigned long)now, api + 8,
+                     (unsigned long)InterlockedCompareExchange(&g_present_sequence[api], 0, 0));
+        if (n <= 0 || (size_t)n >= sizeof(cmd)) continue;
+        pos = n;
+        for (i = 0; i < Y2K_STAGE_TYPES; i++) {
+            int added = snprintf(cmd + pos, sizeof(cmd) - (size_t)pos,
+                                 " %s=%lu/%lu", keys[i],
+                                 (unsigned long)stages[api][i].count,
+                                 (unsigned long)(stages[api][i].cycles / 1000ull));
+            if (added <= 0 || (size_t)added >= sizeof(cmd) - (size_t)pos) {
+                pos = -1; break;
+            }
+            pos += added;
+        }
+        if (pos > 0) y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
+    }
+}
+
+static unsigned long long frame_percentile_kc(
+    unsigned long long *samples, unsigned count, unsigned percentile)
+{
+    unsigned i, j, index;
+    for (i = 1; i < count; i++) {
+        unsigned long long value = samples[i];
+        for (j = i; j > 0 && samples[j - 1] > value; j--) samples[j] = samples[j - 1];
+        samples[j] = value;
+    }
+    index = (count * percentile + 99u) / 100u;
+    if (index == 0) index = 1;
+    if (index > count) index = count;
+    return samples[index - 1] / 1000ull;
+}
+
+static void report_frame_percentiles(unsigned api,
+                                     unsigned long long *samples, unsigned count)
+{
+    char cmd[320], reply[64];
+    int n;
+    unsigned long long p50, p90, p95, p99, max_frame = 0;
+    unsigned long long sorted[Y2K_FRAME_SAMPLE_CAP];
+    unsigned hitch2x = 0, hitch3x = 0, i;
+    LONG sequence;
+    if (!count) return;
+    memcpy(sorted, samples, count * sizeof(sorted[0]));
+    p50 = frame_percentile_kc(sorted, count, 50);
+    p90 = frame_percentile_kc(sorted, count, 90);
+    p95 = frame_percentile_kc(sorted, count, 95);
+    p99 = frame_percentile_kc(sorted, count, 99);
+    for (i = 0; i < count; i++) {
+        unsigned long long kc = samples[i] / 1000ull;
+        if (kc > max_frame) max_frame = kc;
+        if (kc > p50 * 2ull) hitch2x++;
+        if (kc > p50 * 3ull) hitch3x++;
+    }
+    sequence = InterlockedCompareExchange(&g_present_sequence[api], 0, 0);
+    n = snprintf(cmd, sizeof(cmd),
+        "log y2kbox-telem-frameq pid=%lu born=%llu exe=%s api=%u seq=%lu n=%u "
+        "p50_kc=%lu p90_kc=%lu p95_kc=%lu p99_kc=%lu max_kc=%lu hitch2x=%u hitch3x=%u",
+        (unsigned long)GetCurrentProcessId(), g_process_start_time, g_exe_name,
+        api + 8, (unsigned long)sequence, count, (unsigned long)p50, (unsigned long)p90,
+        (unsigned long)p95, (unsigned long)p99, (unsigned long)max_frame, hitch2x, hitch3x);
+    if (n > 0 && (size_t)n < sizeof(cmd)) y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
+}
+
 static DWORD WINAPI telemetry_flusher(LPVOID arg)
 {
     DWORD last_tick = GetTickCount();
     (void)arg;
+    g_flusher_thread_id = GetCurrentThreadId();
 
     for (;;) {
         unsigned long long frames, fsum, fmax, ssum, psum, lsum, draws, locks;
@@ -477,6 +972,11 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
         Y2KLockBucket lock_breakdown[2][Y2K_LOCK_TYPES][Y2K_LOCK_FLAGS];
         Y2KLockBucket submit_breakdown[2][Y2K_SUB_TYPES];
         unsigned long long vp_samples[Y2K_VP_SOURCES][Y2K_VP_VALUES];
+        Y2KLockBucket stages[2][Y2K_STAGE_TYPES];
+        Y2KDrawBucket draw_primitive[2][7];
+        Y2KResourceBucket resource_stats[2][4];
+        unsigned long long frame_samples[2][Y2K_FRAME_SAMPLE_CAP];
+        unsigned frame_sample_count[2];
         DWORD now, dt_ms;
 
         Sleep(Y2KBOX_TELEM_INTERVAL_MS);
@@ -488,6 +988,18 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
         memcpy(lock_breakdown, g_lock_breakdown, sizeof(lock_breakdown));
         memcpy(submit_breakdown, g_submit_breakdown, sizeof(submit_breakdown));
         memcpy(vp_samples, g_vp_samples, sizeof(vp_samples));
+        memcpy(stages, g_stage, sizeof(stages));
+        memcpy(draw_primitive, g_draw_primitive, sizeof(draw_primitive));
+        memcpy(resource_stats, g_resource_stats, sizeof(resource_stats));
+        memcpy(frame_samples, g_frame_samples, sizeof(frame_samples));
+        frame_sample_count[0] = g_frame_sample_count[0];
+        frame_sample_count[1] = g_frame_sample_count[1];
+        memset(g_stage, 0, sizeof(g_stage));
+        memset(g_draw_primitive, 0, sizeof(g_draw_primitive));
+        memset(g_resource_stats, 0, sizeof(g_resource_stats));
+        memset(g_frame_samples, 0, sizeof(g_frame_samples));
+        g_frame_sample_count[0] = g_frame_sample_count[1] = 0;
+        g_frame_sample_next[0] = g_frame_sample_next[1] = 0;
         g_frames = g_frame_sum = g_frame_max = 0;
         g_submit_sum = g_present_sum = g_lock_sum = 0;
         g_draws = g_locks = 0;
@@ -502,6 +1014,12 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
         report_lock_breakdown(lock_breakdown, now);
         report_submit_breakdown(submit_breakdown, now);
         report_vp_samples(vp_samples, now);
+        report_stage_breakdown(stages, now);
+        report_draw_breakdown(draw_primitive, now);
+        report_resource_stats(resource_stats, now);
+        report_frame_percentiles(0, frame_samples[0], frame_sample_count[0]);
+        report_frame_percentiles(1, frame_samples[1], frame_sample_count[1]);
+        report_guest_cpu(dt_ms);
         if (frames == 0) {
             continue;
         }
@@ -529,20 +1047,24 @@ static DWORD WINAPI telemetry_flusher(LPVOID arg)
 
 static void on_present(unsigned long long t0, unsigned long long dur, unsigned api)
 {
+    InterlockedIncrement(&g_present_sequence[api]);
     stat_lock();
-    if (g_last_present_t0 != 0) {
-        unsigned long long frame = t0 - g_last_present_t0;
+    if (g_last_present_t0[api] != 0) {
+        unsigned long long frame = t0 - g_last_present_t0[api];
+        unsigned slot = g_frame_sample_next[api]++ % Y2K_FRAME_SAMPLE_CAP;
         g_frames++;
         g_frame_sum += frame;
-        if (frame > g_frame_max) {
-            g_frame_max = frame;
-        }
+        if (frame > g_frame_max) g_frame_max = frame;
+        g_frame_samples[api][slot] = frame;
+        if (g_frame_sample_count[api] < Y2K_FRAME_SAMPLE_CAP) g_frame_sample_count[api]++;
     }
-    g_last_present_t0 = t0;
+    g_last_present_t0[api] = t0;
     g_submit_sum += dur;
     g_present_sum += dur;
     g_submit_breakdown[api][Y2K_SUB_PRESENT].count++;
     g_submit_breakdown[api][Y2K_SUB_PRESENT].cycles += dur;
+    g_stage[api][Y2K_STAGE_PRESENT].count++;
+    g_stage[api][Y2K_STAGE_PRESENT].cycles += dur;
     stat_unlock();
 
     /* Started here rather than in DllMain to stay clear of the loader lock. */
@@ -567,7 +1089,9 @@ static void on_present(unsigned long long t0, unsigned long long dur, unsigned a
                                            HWND, const void *); \
         unsigned long long t0 = y2k_rdtsc(); \
         HRESULT hr = ((fn##_pfn)g_orig_##fn)(self, src, dst, wnd, dirty); \
-        on_present(t0, y2k_rdtsc() - t0, API); \
+        { unsigned long long elapsed = y2k_rdtsc() - t0; \
+          on_present(t0, elapsed, API); \
+          if ((API) == 0) trace_d3d8_call(#fn, elapsed, hr); } \
         SAMPLE; \
         return hr; \
     }
@@ -579,9 +1103,42 @@ static void on_present(unsigned long long t0, unsigned long long dur, unsigned a
         typedef HRESULT (WINAPI *fn##_pfn) PARAMS; \
         unsigned long long t0 = y2k_rdtsc(); \
         HRESULT hr = ((fn##_pfn)g_orig_##fn) ARGS; \
-        add_submit(y2k_rdtsc() - t0, API, TYPE); \
+        { unsigned long long elapsed = y2k_rdtsc() - t0; \
+          add_submit(elapsed, API, TYPE); \
+          if ((API) == 0) trace_d3d8_call(#fn, elapsed, hr); } \
         return hr; \
     }
+
+#define DRAW_HOOK(fn, PARAMS, ARGS, API, PRIM, PRIMCOUNT) \
+    static void *g_orig_##fn; \
+    static HRESULT WINAPI fn PARAMS \
+    { \
+        typedef HRESULT (WINAPI *fn##_pfn) PARAMS; \
+        unsigned long long t0 = y2k_rdtsc(); \
+        HRESULT hr = ((fn##_pfn)g_orig_##fn) ARGS; \
+        unsigned long long elapsed = y2k_rdtsc() - t0; \
+        add_draw_submit(elapsed, API, PRIM, PRIMCOUNT); \
+        if ((API) == 0) trace_d3d8_call(#fn, elapsed, hr); \
+        return hr; \
+    }
+
+#define SCENE_HOOK(fn, API, STAGE) \
+    static void *g_orig_##fn; \
+    static HRESULT WINAPI fn(void *self) \
+    { \
+        typedef HRESULT (WINAPI *fn##_pfn)(void *); \
+        unsigned long long t0 = y2k_rdtsc(); \
+        HRESULT hr = ((fn##_pfn)g_orig_##fn)(self); \
+        unsigned long long elapsed = y2k_rdtsc() - t0; \
+        add_stage(API, STAGE, elapsed); \
+        if ((API) == 0) trace_d3d8_call(#fn, elapsed, hr); \
+        return hr; \
+    }
+
+SCENE_HOOK(hook_D9BeginScene, 1, Y2K_STAGE_BEGIN)
+SCENE_HOOK(hook_D9EndScene, 1, Y2K_STAGE_END)
+SCENE_HOOK(hook_D8BeginScene, 0, Y2K_STAGE_BEGIN)
+SCENE_HOOK(hook_D8EndScene, 0, Y2K_STAGE_END)
 
 #define DP_PARAMS (void *self, UINT type, UINT start, UINT count)
 #define DP_ARGS (self, type, start, count)
@@ -596,22 +1153,22 @@ static void on_present(unsigned long long t0, unsigned long long dur, unsigned a
 #define SETRS_ARGS (self, state, value)
 
 PRESENT_HOOK(hook_D9Present, 1, (void)0)
-SUBMIT_HOOK(hook_D9DrawPrimitive, DP_PARAMS, DP_ARGS, 1, Y2K_SUB_DRAW)
-SUBMIT_HOOK(hook_D9DrawIndexedPrimitive,
-            (void *self, UINT type, INT base, UINT minv, UINT numv, UINT start, UINT count),
-            (self, type, base, minv, numv, start, count), 1, Y2K_SUB_DRAW)
-SUBMIT_HOOK(hook_D9DrawPrimitiveUP, DPUP_PARAMS, DPUP_ARGS, 1, Y2K_SUB_DRAW)
-SUBMIT_HOOK(hook_D9DrawIndexedPrimitiveUP, DIPUP_PARAMS, DIPUP_ARGS, 1, Y2K_SUB_DRAW)
+DRAW_HOOK(hook_D9DrawPrimitive, DP_PARAMS, DP_ARGS, 1, type, count)
+DRAW_HOOK(hook_D9DrawIndexedPrimitive,
+          (void *self, UINT type, INT base, UINT minv, UINT numv, UINT start, UINT count),
+          (self, type, base, minv, numv, start, count), 1, type, count)
+DRAW_HOOK(hook_D9DrawPrimitiveUP, DPUP_PARAMS, DPUP_ARGS, 1, type, count)
+DRAW_HOOK(hook_D9DrawIndexedPrimitiveUP, DIPUP_PARAMS, DIPUP_ARGS, 1, type, count)
 SUBMIT_HOOK(hook_D9SetTexture, SETTEX_PARAMS, SETTEX_ARGS, 1, Y2K_SUB_TEXTURE)
 SUBMIT_HOOK(hook_D9SetRenderState, SETRS_PARAMS, SETRS_ARGS, 1, Y2K_SUB_STATE)
 
 PRESENT_HOOK(hook_D8Present, 0, sample_d3d8_vp(self, Y2K_VP_PRESENT))
-SUBMIT_HOOK(hook_D8DrawPrimitive, DP_PARAMS, DP_ARGS, 0, Y2K_SUB_DRAW)
-SUBMIT_HOOK(hook_D8DrawIndexedPrimitive,
-            (void *self, UINT type, UINT minv, UINT numv, UINT start, UINT count),
-            (self, type, minv, numv, start, count), 0, Y2K_SUB_DRAW)
-SUBMIT_HOOK(hook_D8DrawPrimitiveUP, DPUP_PARAMS, DPUP_ARGS, 0, Y2K_SUB_DRAW)
-SUBMIT_HOOK(hook_D8DrawIndexedPrimitiveUP, DIPUP_PARAMS, DIPUP_ARGS, 0, Y2K_SUB_DRAW)
+DRAW_HOOK(hook_D8DrawPrimitive, DP_PARAMS, DP_ARGS, 0, type, count)
+DRAW_HOOK(hook_D8DrawIndexedPrimitive,
+          (void *self, UINT type, UINT minv, UINT numv, UINT start, UINT count),
+          (self, type, minv, numv, start, count), 0, type, count)
+DRAW_HOOK(hook_D8DrawPrimitiveUP, DPUP_PARAMS, DPUP_ARGS, 0, type, count)
+DRAW_HOOK(hook_D8DrawIndexedPrimitiveUP, DIPUP_PARAMS, DIPUP_ARGS, 0, type, count)
 SUBMIT_HOOK(hook_D8SetTexture, SETTEX_PARAMS, SETTEX_ARGS, 0, Y2K_SUB_TEXTURE)
 
 static void *g_orig_hook_D8SetRenderState;
@@ -620,10 +1177,44 @@ static HRESULT WINAPI hook_D8SetRenderState SETRS_PARAMS
     typedef HRESULT (WINAPI *pfn) SETRS_PARAMS;
     unsigned long long t0 = y2k_rdtsc();
     HRESULT hr = ((pfn)g_orig_hook_D8SetRenderState) SETRS_ARGS;
-    add_submit(y2k_rdtsc() - t0, 0, Y2K_SUB_STATE);
+    {
+        unsigned long long elapsed = y2k_rdtsc() - t0;
+        add_submit(elapsed, 0, Y2K_SUB_STATE);
+        trace_d3d8_call("SetRenderState", elapsed, hr);
+    }
     if (state == Y2K_D3DRS_SOFTWAREVERTEXPROCESSING) {
         sample_d3d8_vp(self, Y2K_VP_SET);
     }
+    return hr;
+}
+
+static void *g_orig_hook_D9Reset;
+static HRESULT WINAPI hook_D9Reset(void *self, void *params)
+{
+    typedef HRESULT (WINAPI *pfn)(void *, void *);
+    unsigned long long t0 = y2k_rdtsc();
+    HRESULT hr = ((pfn)g_orig_hook_D9Reset)(self, params);
+    add_stage(1, Y2K_STAGE_RESET, y2k_rdtsc() - t0);
+    report_device_event(1, "reset", hr);
+    return hr;
+}
+
+static void *g_orig_hook_D9TestCooperativeLevel;
+static HRESULT WINAPI hook_D9TestCooperativeLevel(void *self)
+{
+    typedef HRESULT (WINAPI *pfn)(void *);
+    HRESULT hr = ((pfn)g_orig_hook_D9TestCooperativeLevel)(self);
+    report_device_event(1, "coop", hr);
+    return hr;
+}
+
+static void *g_orig_hook_D8TestCooperativeLevel;
+static HRESULT WINAPI hook_D8TestCooperativeLevel(void *self)
+{
+    typedef HRESULT (WINAPI *pfn)(void *);
+    HRESULT hr = ((pfn)g_orig_hook_D8TestCooperativeLevel)(self);
+    report_device_event(0, "coop", hr);
+    if (FAILED(hr)) trace_d3d8_call("TestCooperativeLevel", 0, hr);
     return hr;
 }
 
@@ -631,7 +1222,12 @@ static void *g_orig_hook_D8Reset;
 static HRESULT WINAPI hook_D8Reset(void *self, void *params)
 {
     typedef HRESULT (WINAPI *pfn)(void *, void *);
+    unsigned long long t0 = y2k_rdtsc();
     HRESULT hr = ((pfn)g_orig_hook_D8Reset)(self, params);
+    unsigned long long elapsed = y2k_rdtsc() - t0;
+    add_stage(0, Y2K_STAGE_RESET, elapsed);
+    report_device_event(0, "reset", hr);
+    trace_d3d8_call("Reset", elapsed, hr);
     sample_d3d8_vp(self, Y2K_VP_RESET);
     return hr;
 }
@@ -640,7 +1236,13 @@ static void *g_orig_hook_D8ApplyStateBlock;
 static HRESULT WINAPI hook_D8ApplyStateBlock(void *self, DWORD token)
 {
     typedef HRESULT (WINAPI *pfn)(void *, DWORD);
+    unsigned long long t0 = y2k_rdtsc();
     HRESULT hr = ((pfn)g_orig_hook_D8ApplyStateBlock)(self, token);
+    {
+        unsigned long long elapsed = y2k_rdtsc() - t0;
+        add_stage(0, Y2K_STAGE_STATE, elapsed);
+        trace_d3d8_call("ApplyStateBlock", elapsed, hr);
+    }
     sample_d3d8_vp(self, Y2K_VP_APPLY);
     return hr;
 }
@@ -649,7 +1251,11 @@ static HRESULT WINAPI hook_D8ApplyStateBlock(void *self, DWORD token)
 
 /* IDirect3DDevice9 vtable slots (verified against MinGW d3d9.h). */
 static const Y2KSlotPatch g_dev9_patch[] = {
+    DEV_PATCH(3, hook_D9TestCooperativeLevel),
+    DEV_PATCH(16, hook_D9Reset),
     DEV_PATCH(17, hook_D9Present),
+    DEV_PATCH(41, hook_D9BeginScene),
+    DEV_PATCH(42, hook_D9EndScene),
     DEV_PATCH(23, hook_D9CreateTexture),
     DEV_PATCH(26, hook_D9CreateVB),
     DEV_PATCH(27, hook_D9CreateIB),
@@ -665,7 +1271,10 @@ static const Y2KSlotPatch g_dev9_patch[] = {
 
 /* IDirect3DDevice8 vtable slots (verified against MinGW d3d8.h). */
 static const Y2KSlotPatch g_dev8_patch[] = {
+    DEV_PATCH(3, hook_D8TestCooperativeLevel),
     DEV_PATCH(14, hook_D8Reset),
+    DEV_PATCH(34, hook_D8BeginScene),
+    DEV_PATCH(35, hook_D8EndScene),
     DEV_PATCH(15, hook_D8Present),
     DEV_PATCH(20, hook_D8CreateTexture),
     DEV_PATCH(23, hook_D8CreateVB),
@@ -693,18 +1302,44 @@ static int patch_device(void *dev, const Y2KSlotPatch *tbl, size_t n)
     return patched;
 }
 
-static void report_device_init(const char *api, DWORD behavior, int patched)
-{
-    char cmd[256], reply[128];
-    DWORD saved_error = GetLastError();
-    int rpc_ok;
+typedef struct {
+    UINT width, height, format, backbuffer_count, multisample_type, swap_effect;
+    HWND device_window;
+    BOOL windowed, enable_auto_depth_stencil;
+    UINT auto_depth_stencil_format;
+    DWORD flags;
+    UINT fullscreen_refresh_rate, presentation_interval;
+} Y2KPresentParameters;
 
-    snprintf(cmd, sizeof(cmd),
-             "log y2kbox-telem-init pid=%lu born=%llu exe=%s api=%s "
-             "behavior=0x%08lx hooks=%s",
-             (unsigned long)GetCurrentProcessId(), g_process_start_time,
-             g_exe_name, api,
-             (unsigned long)behavior, patched ? "ok" : "partial");
+static void report_device_init(const char *api, DWORD behavior, int patched,
+                               UINT adapter, UINT type, HWND focus_window,
+                               const void *parameters, unsigned long long elapsed)
+{
+    char cmd[320], reply[128];
+    DWORD saved_error = GetLastError();
+    int n, rpc_ok;
+
+    {
+        const Y2KPresentParameters *p = (const Y2KPresentParameters *)parameters;
+        n = snprintf(cmd, sizeof(cmd),
+                 "log y2kbox-telem-init pid=%lu born=%llu exe=%s api=%s a=%u dt=%u "
+                 "f=%p w=%p b=%08lx p=%ux%u fmt=%u n=%u ms=%u sw=%u "
+                 "win=%u ds=%u df=%u fl=%08lx hz=%u pi=%08lx kc=%lu h=%s",
+                 (unsigned long)GetCurrentProcessId(), g_process_start_time, g_exe_name, api,
+                 adapter, type, focus_window, p ? p->device_window : NULL,
+                 (unsigned long)behavior, p ? p->width : 0, p ? p->height : 0,
+                 p ? p->format : 0, p ? p->backbuffer_count : 0,
+                 p ? p->multisample_type : 0, p ? p->swap_effect : 0,
+                 p ? p->windowed : 0, p ? p->enable_auto_depth_stencil : 0,
+                 p ? p->auto_depth_stencil_format : 0, (unsigned long)(p ? p->flags : 0),
+                 p ? p->fullscreen_refresh_rate : 0,
+                 (unsigned long)(p ? p->presentation_interval : 0),
+                 (unsigned long)(elapsed / 1000ull), patched ? "ok" : "partial");
+    if (n <= 0 || (size_t)n >= sizeof(cmd)) {
+        SetLastError(saved_error);
+        return;
+    }
+    }
     rpc_ok = y2kbox_vmport_rpci(cmd, reply, sizeof(reply));
     if (!rpc_ok || reply[0] != '1') {
         OutputDebugStringA("y2kbox-telem-init: RPCI log request failed\n");
@@ -721,14 +1356,17 @@ static void report_device_init(const char *api, DWORD behavior, int patched)
     { \
         typedef HRESULT (WINAPI *fn##_pfn)(void *, UINT, UINT, HWND, DWORD, \
                                            void *, void **); \
+        unsigned long long t0 = y2k_rdtsc(); \
         HRESULT hr = ((fn##_pfn)g_orig_##fn)(self, adapter, type, wnd, behavior, \
                                              pp, out); \
+        unsigned long long elapsed = y2k_rdtsc() - t0; \
+        if ((API)[3] == '8') trace_d3d8_call("CreateDevice", elapsed, hr); \
         if (SUCCEEDED(hr) && out && *out) { \
             g_api = (API); \
             g_behavior = behavior; \
             int patched = patch_device(*out, TBL, sizeof(TBL) / sizeof(TBL[0])); \
             SAMPLE; \
-            report_device_init(API, behavior, patched); \
+            report_device_init(API, behavior, patched, adapter, type, wnd, pp, elapsed); \
         } \
         return hr; \
     }

@@ -45,9 +45,15 @@ echo "[guest-tools] Compiling Y2KBoxTools.exe with $CC..."
     "$SCRIPT_DIR/y2kbox_vmport_client.c" \
     -lkernel32 -luser32 -lgdi32 -ladvapi32
 
+echo "[guest-tools] Compiling standalone D3D telemetry unit test with $CC..."
+"$CC" "${COMMON_CFLAGS[@]}" \
+    -o "$OUT_DIR/test_d3d_perf.exe" \
+    "$SCRIPT_DIR/test_d3d_perf.c" \
+    -lkernel32 -luser32
+
 if command -v "$OBJDUMP" >/dev/null 2>&1; then
     echo "[guest-tools] Verifying Windows XP PE32 imports..."
-    for bin in "$OUT_DIR/y2kbox_gpu.dll" "$OUT_DIR/Y2KBoxTools.exe"; do
+    for bin in "$OUT_DIR/y2kbox_gpu.dll" "$OUT_DIR/Y2KBoxTools.exe" "$OUT_DIR/test_d3d_perf.exe"; do
         imports="$("$OBJDUMP" -p "$bin" | awk '/DLL Name:/ {print tolower($3)}' | sort -u)"
         echo "  $(basename "$bin") imports: $(echo "$imports" | tr '\n' ' ')"
         for dll in $imports; do
@@ -122,6 +128,44 @@ Optional D3D diagnostics (off by default):
   VMPort flag to 0 and deletes C:\y2kbox_d3d9_trace.txt. If deletion fails,
   exit all games and retry. The trace file is also still supported as a manual
   trigger: create it yourself to enable D3D9 API tracing without the checkbox.
+- The Guest Tools D3D telemetry checkbox enables sparse D3D8 API tracing by
+  activating guest telemetry and creating the D3D9 trace trigger. A manually
+  created D3D9 trace trigger alone enables the D3D9 tracer, not D3D8 tracing.
+  D3D8 tracing writes only failed or slow hooked calls to
+  C:\\y2kbox_d3d8_trace.txt (5,000,000 guest RDTSC-cycle threshold). Successful
+  slow calls are sampled at most once per method per second; failed calls are
+  retained subject to the 256-record per-process limit and 256 KiB shared-file
+  cap. Records include PID, process creation time, executable, thread ID,
+  latest Present sequence, method, cycles and HRESULT.
+- y2kbox-telem-stage reports inclusive per-interval count/total kilocycles:
+  d=draw, s=render state, x=texture state, r=resource creation, l=Lock,
+  p=Present, z=Reset, b=BeginScene, e=EndScene, u=Unlock (tracked resources only). D3D8 and D3D9
+  are covered. Nested calls can overlap; do not add stages as exclusive CPU
+  buckets.
+- y2kbox-telem-frameq reports p50/p90/p95/p99, max_kc, and hitch2x/hitch3x
+  over up to 128 Present intervals per API. Hitch counts are samples strictly
+  above 2x/3x the window P50. seq is the latest Present sequence. Stage,
+  draw, resource, lock, submission and VP records carry the current API sequence;
+  CPU records carry both seq8 and seq9. Guest RDTSC values are not calibrated
+  wall-clock time; under TCG they are virtual time.
+- y2kbox-telem-cpu reports process_x10 and system_x10 (tenths of one vCPU:
+  1000=100%), thread count, and top1/top2/top3 busiest thread IDs with their
+  CPU x10 values. valid/system_valid indicate whether the respective interval
+  delta is available; scan=1 means the system thread snapshot succeeded.
+  The telemetry flusher thread is excluded from top-thread ranking.
+- y2kbox-telem-draw reports calls/primitives by D3D primitive type:
+  pt=point list, ll=line list, ls=line strip, tl=triangle list,
+  ts=triangle strip, tf=triangle fan, other=unrecognized type.
+- y2kbox-telem-resource reports successful/failed creation counts for the
+  currently hooked 2D textures, render-target/offscreen surfaces, vertex
+  buffers and index buffers. The r stage retains aggregate creation timing;
+  resource destruction/lifetime counts are not included.
+- y2kbox-telem-device reports cooperative-level HRESULT transitions and every
+  Reset attempt/result, along with the latest Present sequence.
+- y2kbox-telem-init includes adapter/device type, focus/device window, creation
+  behavior flags, presentation width/height/format, back-buffer count,
+  multisample, swap effect, windowed/depth-stencil settings, flags, refresh
+  rate, presentation interval, CreateDevice duration, and hook status.
 - D3D frame-time telemetry can also be enabled manually by creating the empty
   C:\y2kbox_d3d_telemetry.txt file while the host flag is unset; an explicit
   host 0/1 takes precedence.

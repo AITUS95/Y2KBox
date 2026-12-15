@@ -83,11 +83,13 @@ jobs:
           sudo apt-get install -y gcc-mingw-w64-i686 binutils-mingw-w64-i686
       - name: Build y2kbox_gpu.dll, Y2KBoxTools.exe, and y2kbox-tools.iso
         run: bash xp/guest-tools/build_guest_tools.sh build/guest-tools
-      - name: Upload y2kbox-tools.iso
+      - name: Upload Guest Tools ISO and telemetry test executable
         uses: actions/upload-artifact@v4
         with:
           name: y2kbox-guest-tools-iso
-          path: build/guest-tools/y2kbox-tools.iso
+          path: |
+            build/guest-tools/y2kbox-tools.iso
+            build/guest-tools/test_d3d_perf.exe
           retention-days: 14
 
   linux:
@@ -235,6 +237,10 @@ jobs:
         with:
           name: y2kbox-guest-tools-iso
           path: dist
+
+      - name: Remove Windows-only telemetry test executable from Linux package
+        if: needs.changes.outputs.build_artifacts == 'true'
+        run: rm -f dist/test_d3d_perf.exe
       - name: Package
         if: needs.changes.outputs.build_artifacts == 'true'
         run: |
@@ -452,6 +458,20 @@ jobs:
         with:
           name: y2kbox-guest-tools-iso
           path: dist
+      - name: Run Windows Guest Tools D3D telemetry unit test
+        if: needs.changes.outputs.build_artifacts == 'true'
+        shell: pwsh
+        run: |
+          # Capture native stdout/stderr explicitly for reliable Actions diagnostics.
+          & .\dist\test_d3d_perf.exe *> .\dist\test_d3d_perf.log
+          $testExit = $LASTEXITCODE
+          if (Test-Path .\dist\test_d3d_perf.log) {
+            Get-Content .\dist\test_d3d_perf.log | ForEach-Object { Write-Host $_ }
+          }
+          Write-Host "test_d3d_perf.exe exit code: $testExit"
+          if ($testExit -ne 0) { exit $testExit }
+          Remove-Item .\dist\test_d3d_perf.exe, .\dist\test_d3d_perf.log
+
       - name: Package (binaries, pc-bios, MSYS2 runtime DLLs)
         if: needs.changes.outputs.build_artifacts == 'true'
         run: |
@@ -464,7 +484,36 @@ jobs:
           # SDL2-compat loads SDL3.dll dynamically, so ldd on QEMU alone
           # does not discover it. Ship SDL3 explicitly and package its imports too.
           cp "$MINGW_PREFIX/bin/SDL3.dll" dist/SDL3.dll
-          for exe in dist/*.exe dist/SDL3.dll; do ldd "$exe" | grep -i '/ucrt64/' | awk '{print $3}'; done | sort -u | xargs -I{} cp {} dist/
+          # Resolve only dependencies that belong to this MSYS2 environment.
+          # Avoid xargs' empty-input behavior (which can invoke cp with a literal "{}").
+          runtime_dll_count=0
+          for exe in dist/*.exe dist/SDL3.dll; do
+            echo "[package] Runtime dependencies for $exe"
+            ldd_output="$(ldd "$exe")"
+            printf '%s\n' "$ldd_output"
+            if printf '%s\n' "$ldd_output" | grep -qi 'not found'; then
+              echo "::error::Unresolved runtime dependency for $exe"
+              exit 1
+            fi
+            while IFS= read -r dep; do
+              [ -n "$dep" ] || continue
+              dep_path="$(cygpath -u "$dep")"
+              case "$dep_path" in
+                */ucrt64/*) ;;
+                *) continue ;;
+              esac
+              if [ ! -f "$dep_path" ]; then
+                echo "::error::Dependency reported by ldd does not exist: $dep_path"
+                exit 1
+              fi
+              cp -n "$dep_path" dist/
+              runtime_dll_count=$((runtime_dll_count + 1))
+            done < <(printf '%s\n' "$ldd_output" | awk '$2 == "=>" && tolower($3) ~ /ucrt64/ { print $3 }')
+          done
+          if [ "$runtime_dll_count" -eq 0 ]; then
+            echo "::error::No MSYS2 runtime DLL dependencies were discovered; inspect the ldd output above."
+            exit 1
+          fi
           test -f dist/SDL3.dll
       - name: Smoke test the packaged layout (no -L, run from dist/, SDL present)
         if: needs.changes.outputs.build_artifacts == 'true'
