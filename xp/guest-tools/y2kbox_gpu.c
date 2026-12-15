@@ -10,6 +10,7 @@
 
 #include "y2kbox_d3d9_trace.h"
 #include "y2kbox_d3d9_dev_trace.h"
+#include "y2kbox_d3d_perf.h"
 #include <stdio.h>
 
 /* IID_IDirectDraw7 = {15e65ec0-3b9c-11d2-b92f-00609797ea5b} */
@@ -102,10 +103,13 @@ static HRESULT WINAPI hook_D3D9_GetAdapterIdentifier(
         if (y2kbox_d3d9_trace_enabled()) {
             char buf[256];
             snprintf(buf, sizeof(buf),
-                     "GetAdapterIdentifier(ad=%u flg=0x%lX) -> %04lX:%04lX %s (%s)",
+                     "GetAdapterIdentifier(ad=%u flg=0x%lX) -> %04lX:%04lX ",
                      adapter, (unsigned long)flags,
-                     (unsigned long)ident->VendorId, (unsigned long)ident->DeviceId,
-                     ident->Description, ident->Driver);
+                     (unsigned long)ident->VendorId, (unsigned long)ident->DeviceId);
+            y2kbox_append_str(buf, sizeof(buf), ident->Description);
+            y2kbox_append_str(buf, sizeof(buf), " (");
+            y2kbox_append_str(buf, sizeof(buf), ident->Driver);
+            y2kbox_append_str(buf, sizeof(buf), ")");
             y2kbox_d3d9_trace_write(buf);
         }
     }
@@ -169,6 +173,7 @@ static void *WINAPI hook_Direct3DCreate9(UINT sdk_version)
         y2kbox_patch_vtable_slot(obj, 16, (void *)hook_D3D9_CreateDevice,
                                  &g_orig_D3D9_CreateDevice);
         y2kbox_d3d9_trace_attach_d3d9(obj);
+        y2kbox_d3d_perf_attach_d3d9(obj);
     }
     return obj;
 }
@@ -221,6 +226,7 @@ static void *WINAPI hook_Direct3DCreate8(UINT sdk_version)
         /* IDirect3D8::GetAdapterIdentifier is vtable slot 5 */
         y2kbox_patch_vtable_slot(obj, 5, (void *)hook_D3D8_GetAdapterIdentifier,
                                  &g_orig_D3D8_GetAdapterIdentifier);
+        y2kbox_d3d_perf_attach_d3d8(obj);
     }
     return obj;
 }

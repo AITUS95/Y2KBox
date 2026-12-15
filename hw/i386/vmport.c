@@ -35,6 +35,7 @@
 #include "hw/i386/vmport.h"
 #include "hw/i386/vmport-vmvga.h"
 #include "hw/i386/vmport-gpu-identity.h"
+#include "qemu/y2kbox-diag-log.h"
 
 #ifndef QEMU_VERSION_MAJOR
 #error "qemu-vmvga requires QEMU_VERSION_MAJOR from QEMU's build configuration"
@@ -403,6 +404,20 @@ static GString *vmport_guestrpc_format_line(const char *prefix,
 static void vmport_guestrpc_print_log(VMPortState *s,
                                         const uint8_t *message, size_t size)
 {
+    static const char telem_prefix[] = "y2kbox-telem";
+
+    /* Guest D3D telemetry summaries go into an active Detailed capture. */
+    if (size >= sizeof(telem_prefix) - 1 &&
+        !memcmp(message, telem_prefix, sizeof(telem_prefix) - 1)) {
+        if (y2kbox_diag_log_is_active()) {
+            GString *tl = vmport_guestrpc_format_line("", message, size);
+
+            y2kbox_diag_log_printf_guaranteed("%s\n", tl->str);
+            g_string_free(tl, true);
+        }
+        return;
+    }
+
     if (!vmport_guestrpc_debug_enabled(s)) {
         return;
     }

@@ -144,6 +144,7 @@ For a floppy-based title, use:
 - **Windows:** Windows 10 version 1803 (build 17134) or newer is strongly recommended. Version 1803 is the baseline we are targeting for future Windows TCG memory-management work, including potential use of newer virtual-memory APIs. It may become a formal minimum as those optimizations mature. Earlier Windows versions are not the target for future compatibility work.
 - **Linux:** KVM is mandatory, and the user must have permission to access `/dev/kvm`. There is no supported Linux TCG fallback. Because guest VMware SVGA/vmport backdoor calls go through KVM, enable the host kernel parameter `kvm.enable_vmware_backdoor=1` (for example, add `options kvm enable_vmware_backdoor=1` to `/etc/modprobe.d/kvm.conf` and reload `kvm` / reboot; verify with `cat /sys/module/kvm/parameters/enable_vmware_backdoor`).
 
+
 ### Which display device and output does Y2KBox use?
 
 - `vmvga` (VMware SVGA II + SVGA3D, with `vgabios-vmware.bin`) is the default display device with **128 MiB framebuffer VRAM** plus a separate **512 MiB 3D surface-memory budget**, with full Windows XP hardware acceleration. The framebuffer size is the local VRAM exposed through BAR1; the surface-memory budget is separate and is not additional `dxdiag` dedicated/display memory. The 32-bit Windows XP VMware XPDM driver (`vmx_svga.sys` 12.01.08) reports at most **128 MiB** of adapter VRAM (`SVGA_VRAM_MAX_SIZE`).
@@ -183,6 +184,14 @@ The hotkey enables the relevant VMVGA, VMPort GuestRPC, vdagent, and performance
 2. In Windows XP Command Prompt, create the empty trigger file: `type nul > C:\y2kbox_d3d9_trace.txt`
 3. Launch the game once until the error appears. `y2kbox_gpu.dll` appends the game's `Direct3DCreate9`, `GetAdapterIdentifier`, `GetDeviceCaps`, `CheckDeviceType`, failed `CheckDeviceFormat`, `CheckDeviceMultiSampleType`, `CheckDepthStencilMatch`, and `CreateDevice` calls (with parameters and `HRESULT` codes) to `C:\y2kbox_d3d9_trace.txt`.
 4. Attach `C:\y2kbox_d3d9_trace.txt` to your issue report, then delete `C:\y2kbox_d3d9_trace.txt` inside Windows XP to turn tracing back off.
+
+**Guest Direct3D 8/9 frame-time telemetry (Y2KBox Guest Tools):** `y2kbox_gpu.dll` can report where frame time goes inside Windows XP. It is off by default and adds no hooks or overhead unless enabled by ticking **Enable D3D telemetry** in `Y2KBoxTools.exe` (host flag `guestinfo.y2kbox.telemetry_enabled=1`) or, while that flag is unset, by creating `C:\y2kbox_d3d_telemetry.txt`; games read it at launch. During a Detailed capture (Ctrl+Alt+L), each running D3D8/D3D9 game adds a `y2kbox-telem` line about every second to `y2kbox-log-*.log.gz` with per-frame averages (in RDTSC kilocycles) of total frame time (Present to Present), D3D submission time, Present time, Lock stalls on `D3DPOOL_DEFAULT`/render-target/dynamic resources, plus draw calls per frame and the vertex processing mode (`hw`/`sw`/`mixed`). Under TCG (Windows hosts) RDTSC is virtual time, so compare values with each other rather than with wall-clock cycles.
+
+Additional `y2kbox-telem-lock` lines break observed lock attempts and cycles down by API, vertex buffer (`vb`), index buffer (`ib`) or texture/surface (`ts`), and DISCARD (`d`), NOOVERWRITE (`n`), both (`b`) or neither (`o`); each value is `count/cycles`. These lines are explicitly partial: unhooked resources are omitted, all pools seen through a hooked vtable are included, and concurrent or nested timings may overlap. The original `lock_kc`/`locks` fields use a fixed pointer table whose collisions and stale addresses can also cause omissions or misclassification.
+
+For D3D8, `y2kbox-telem-vp` reports partial `GetRenderState(SOFTWAREVERTEXPROCESSING)` samples at device creation, state changes, reset, state-block application and Present. These are not per-draw execution modes; failed queries count as unknown. `y2kbox-telem-sub` breaks the existing submission bucket down into draw, SetTexture, SetRenderState and Present counts/cycles; transform and light calls are not included. Instrumentation has overhead when enabled.
+
+For bounded DISCARD investigation, additionally create `C:\y2kbox_discard_probe.txt` before starting the game. At most one observed VB/IB DISCARD per process per second emits paired `y2kbox-telem-discard` begin/end RPC markers; match `pid/tid/id` to locate a coarse FIFO/fence/SYNC log window. Guest RDTSC and host log ordering are not a common calibrated clock, asynchronous events can interleave, and the marker RPCs perturb scheduling. The window does not establish a wait cause; samples are incomplete and markers outside the capture are lost. See the Guest Tools disc README for fields and limits.
 
 **Advanced graphics diagnostics:** Developers investigating VMware SVGA graphics issues can optionally enable `VMVGA_TRACE_DEEP_GB_UPDATE` at compile time to capture detailed successful GB-UPDATE operations. This trace is **disabled by default** because it can generate substantial logging volume. It is intended for targeted graphics investigations, not ordinary tester logging; the regular Detailed capture hotkey does not require it.
 
@@ -256,3 +265,21 @@ Y2KBox aims to spare users from having to solve the same compatibility problems 
 The goal is to provide a complete **Windows XP experience in a box**: an SSE2-capable x86 environment with VMware SVGA/SVGA3D and the graphics capabilities associated with the era, including **Direct3D 8.1 and Direct3D 9.0c**. The longer-term vision is to make using it as straightforward as a modern emulator such as PCSX2: launch it, configure the guest once, and get on with the experience.
 
 Ultimately, Y2KBox is about making the Windows XP and Y2K-era software experience **portable, maintainable, and accessible**—so preservationists can spend less time repairing the environment and more time preserving, exploring, and enjoying the software itself.
+
+### What about Windows Vista?
+
+Windows Vista — including the **Frutiger Aero** look and feel, and the early-to-mid Vista-era 32-bit gaming period — is within Y2KBox's broader historical interest. You can think of the project's wider era of interest as extending roughly through **2009**. For now, however, **our active development target remains Windows XP**; Vista is not a supported guest configuration or a promise of future support.
+
+The graphics requirements of the late-2000s PC game library are one reason this era remains interesting. Direct3D 10 and Shader Model 4.0 arrived with Vista, but they did not immediately replace Direct3D 9.0c. Many games offered a Direct3D 10 renderer or extra DX10-only visual effects while retaining a Direct3D 9 path. A Vista 32-bit system with a Direct3D 9.0c / Shader Model 3.0 graphics card could therefore run a very large share of games from the period, even if it missed some higher-end effects or settings.
+
+There were notable exceptions. **Stormrise** (2009) was explicitly designed as a Vista- and DirectX 10-only game, with no DirectX 9 fallback. **Shattered Horizon** (November 2009) was another Direct3D 10-exclusive release. By contrast, **Just Cause 2** arrived in March 2010 and required DirectX 10 hardware, marking a clearer shift beyond the period discussed here. These examples are a better way to describe the boundary than to claim that every late-2000s game supported Shader Model 3.0.
+
+Some early **Games for Windows – LIVE** releases, notably **Halo 2** and **Shadowrun** (2007), were advertised as Vista-exclusive. Their restrictions were tied to the operating system rather than a requirement for Direct3D 10-class graphics hardware; they used Direct3D 9-era rendering capabilities. In other words, a Vista-only label did not automatically mean a DX10 GPU was required.
+
+Vista's **Aero** desktop also did not require a Shader Model 4.0 card. Microsoft's Vista Premium graphics guidance called for DirectX 9 graphics, a WDDM driver, and hardware Pixel Shader 2.0 support. A suitable GeForce 6/7- or Radeon X1000-era card could therefore provide an Aero-capable desktop while remaining limited to Shader Model 3.0 for games. Actual driver availability and game compatibility still depended on the specific GPU and its Vista driver.
+
+The practical limitations were often **performance and memory**, not simply API support. Newer games could push older Shader Model 3.0 graphics cards hard, and demanding titles could also put pressure on the limited system memory available on 32-bit Vista systems.
+
+For now, Y2KBox is concentrating on making the **Windows XP experience** fast, compatible, and easy to preserve. The Vista-era context helps explain the wider period we care about, but it does not change the current guest OS or graphics target.
+
+Further reading: [Stormrise's announced DX10-only requirement](https://www.shacknews.com/article/57505/stormrise-pc-to-require-directx), [the Direct3D 10-exclusive games list](https://www.pcgamingwiki.com/wiki/List_of_Direct3D_10_games).

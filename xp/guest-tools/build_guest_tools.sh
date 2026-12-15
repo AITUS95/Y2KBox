@@ -30,6 +30,7 @@ echo "[guest-tools] Compiling y2kbox_gpu.dll with $CC..."
     "$SCRIPT_DIR/y2kbox_gpu_patch.c" \
     "$SCRIPT_DIR/y2kbox_d3d9_trace.c" \
     "$SCRIPT_DIR/y2kbox_d3d9_dev_trace.c" \
+    "$SCRIPT_DIR/y2kbox_d3d_perf.c" \
     "$SCRIPT_DIR/y2kbox_vmport_client.c" \
     -lkernel32 -luser32
 
@@ -91,6 +92,68 @@ To switch GPU profiles (NVIDIA GeForce 6800 GT / ATI Radeon X1300 / Native):
 
 To uninstall:
 - Run Y2KBoxTools.exe and click "Uninstall".
+
+Optional Direct3D 8/9 frame-time telemetry (off by default, 0% overhead off):
+- Tick "Enable D3D telemetry" in Y2KBoxTools.exe (sets
+  guestinfo.y2kbox.telemetry_enabled=1 on the host), or create the empty file
+  C:\y2kbox_d3d_telemetry.txt (used only while the host value is unset; an
+  explicit host 0/1 wins). Games only read it when they start: enable it, THEN launch the game.
+- Start a Detailed capture (Ctrl+Alt+L); every second each game appends one line
+  to y2kbox-log-*.log.gz, for example:
+  y2kbox-telem api=d3d8 pid=1234 exe=hd2.exe vp=hw ms=5000 frames=300
+  frame_kc=16000 max_kc=40000 sub_kc=3000 present_kc=900 lock_kc=0 locks=0 draws=450
+- Each hooked CreateDevice sends a one-shot y2kbox-telem-init RPC. Start capture
+  before launching the game to capture it; it is not replayed later.
+  hooks=partial means at least one device vtable slot could not be hooked.
+- y2kbox-telem-lock records observed lock attempts, including failed calls and
+  all pools seen through hooked vtables. Each interval reports nonempty API and
+  type groups (vb, ib, ts=texture/surface). d/n/b/o are DISCARD, NOOVERWRITE,
+  both flags, or neither; each is count/total RDTSC cycles. t is GetTickCount.
+  partial=1: only hooked vtables are observed; sub-surfaces/back buffers and
+  other unhooked resources can be missing. These are not complete lock totals;
+  timings from concurrent or nested calls may overlap.
+- The original lock_kc/locks fields use a fixed pointer table. Collisions evict
+  entries and released addresses can become stale, so those fields can miss or
+  misclassify calls; they need not equal the observed breakdown.
+- y2kbox-telem-vp reports D3D8 SOFTWAREVERTEXPROCESSING samples from
+  GetRenderState after CreateDevice (init), SetRenderState (set), Reset (reset),
+  ApplyStateBlock (apply), or Present (present): off/on/unknown are sample
+  counts. Samples are process-wide, not per-device or per-draw; concurrent
+  calls, recording state blocks, unhooked paths, and failed queries mean
+  partial=1. They do not prove the mode of every draw or actual execution.
+- y2kbox-telem-sub reports per-interval count/total RDTSC cycles by hooked API:
+  d=draw, x=SetTexture, s=SetRenderState, p=Present. These split sub_kc, not
+  SetTransform or lighting calls, which are outside that metric. Calls can
+  overlap; enabled instrumentation itself has overhead.
+- Values are per-frame averages in kilocycles of RDTSC: frame = Present to
+  Present, sub = D3D draw/state/Present call time (present is the Present part),
+  lock = Lock/LockRect stalls on D3DPOOL_DEFAULT, render-target and dynamic
+  resources, draws = draw calls per frame, vp = vertex processing (hw/sw/mixed).
+- Under TCG (Windows hosts) RDTSC is virtual time: compare values with each
+  other, not with wall-clock cycles.
+
+Optional bounded DISCARD correlation (requires telemetry enabled above):
+- Create C:\y2kbox_discard_probe.txt before launching the game. Remove it and
+  restart the game to disable. At most one VB/IB DISCARD call per process per
+  second is selected; a call already in progress prevents another selection.
+- Every selected call emits synchronous y2kbox-telem-discard begin/end RPC
+  markers around, but not inside, the timed original Lock. Some selected calls
+  are fast: slow=1 means >=1000000 guest RDTSC cycles, slow=0 below that,
+  slow=unknown means the counter moved backwards. This threshold is relative,
+  not a time in milliseconds. Failed Lock calls are reported too.
+- Match pid/tid/id between begin and end. Begin identifies API, resource pointer,
+  type, byte offset, size and flags; end gives guest RDTSC start/end and HRESULT.
+  A size of zero is the D3D API's remaining-buffer convention, not a byte count.
+  begin_rpc=0 reports send failure, not capture acceptance. A marker outside
+  capture is lost; a capture may start/end between markers. Other simultaneous
+  threads and unhooked vtables are not sampled; rate-limited or busy candidates
+  are skipped without a loss count. There is no guest sample buffer or replay.
+  These are not exhaustive slow-call counts; resource addresses can be reused.
+- Look for FIFO, fence, SYNC and polling log records between matching markers.
+  Their host logging order is only a coarse window: threads and asynchronous
+  processing may interleave, and guest RDTSC is not calibrated to host time.
+  RPC, capture and scheduling perturb execution, so neither the markers nor
+  events in the window prove what a call waited for or establish causality.
 EOF
 
 echo "[guest-tools] Building $OUT_DIR/y2kbox-tools.iso..."
