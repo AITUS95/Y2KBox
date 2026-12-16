@@ -165,7 +165,7 @@ Provide a dedicated graphics test harness with these modes. Keep reusable test d
 * **Correctness suite:** deterministic API, capability, resource, rendering and lifecycle checks with explicit pass/fail/skip results.
 * **Benchmark:** repeatable workloads with warm-up, measured iterations, raw samples and percentile summaries.
 * **Stress test:** sustained rendering, resource upload/locking, synchronization and device lifecycle workloads, with bounded duration and watchdog/progress reporting.
-* **Heuristic analysis:** correlate the correctness and performance measurements with available guest and host telemetry; produce ranked likely bottlenecks with supporting evidence and confidence, never an unsupported definitive diagnosis.
+* **Heuristic analysis:** interpret only the measurements available from the host-side and software-rendered test runs; produce ranked likely causes of test cost or instability with supporting evidence and confidence, never an unsupported definitive diagnosis.
 
 Each mode must support D3D8, D3D9, or both. Tests must have stable identifiers and be individually selectable as well as runnable as suites. Record suite revision, test ID, API, workload parameters, resolution, iteration counts, timestamps, and outcome so results can be compared and reproduced.
 
@@ -184,19 +184,19 @@ Collect bounded raw samples and summaries, including where measurable:
 * D3D8/D3D9 API activity: per-method call counts and inclusive timings for draw, state, resource creation, Lock/Unlock, BeginScene/EndScene, Present and Reset.
 * Draw workload: primitive types, calls, primitives, vertices and indices.
 * Resource/upload workload: resource types, dimensions, formats, usage/pool, creation success/failure, lock patterns, upload counts and bytes where reliably observable.
-* Synchronization: Present duration, fence/FIFO wait evidence, reset/lifecycle stalls and relevant host VMVGA synchronization metrics.
-* Guest CPU: process/system utilization, busiest threads, kernel/user split and per-test CPU cost using XP-compatible methods.
-* Host/backend: correlate VMVGA FIFO processing/dispatch, fence and ring-buffer metrics, worker utilization and host CPU measurements when available.
+* Synchronization: Present duration, software-backend synchronization evidence, and reset/lifecycle stalls where observable.
+* Test-process CPU: process CPU utilization, thread activity and per-test CPU cost where the CI platform exposes reliable measurements.
+* Software backend: renderer workload, resource churn, software rasterizer activity and host CPU measurements where available. Do not report VMVGA FIFO, fence or ring-buffer metrics.
 
-Guest API time and host backend time are separate measurements. Preserve their clock domains and units; do not subtract or directly compare values unless a valid correlation/calibration method exists. Inclusive nested API timings may overlap. Guest RDTSC under TCG is virtual guest time, not wall-clock time. Explicitly label unavailable measurements rather than inventing estimates.
+API-wrapper timings, test-process timings and software-renderer/host timings are separate measurements. Preserve their clock domains and units; do not subtract or directly compare values unless a valid correlation/calibration method exists. Inclusive nested API timings may overlap. Use a monotonic host clock for CI measurements; there is no guest RDTSC or TCG timing in this task. Explicitly label unavailable measurements rather than inventing estimates.
 
 Stress tests must have bounded resource use, configurable but finite duration/iteration limits, progress markers, crash/hang watchdogs where feasible, and safe cleanup/reset behavior. A crash or timeout must leave a useful last-test/progress record. Do not dump guest memory or resource contents.
 
 ### Heuristic analysis
 
-* Produce ranked classifications such as guest CPU/driver submission, guest kernel/driver overhead, resource-management/upload pressure, synchronization/Present/fence wait, host VMVGA backend saturation, or variable/intermittent stall.
+* Produce ranked classifications limited to measurable test-environment causes, such as CPU-side test overhead, software rasterizer cost, resource-management/upload pressure, software-backend synchronization, or variable/intermittent test stalls.
 * Every finding must include the measured evidence, metric provenance, confidence, caveats and a recommendation for the next discriminating test.
-* Correlate guest and host measurements only when process identity, test identity, sequence/capture window and clock relationship support it. Label approximate correlations as approximate.
+* Correlate API, test-process and software-renderer measurements only when test identity, sequence and clock relationship support it. Label approximate correlations as approximate.
 * Do not infer a specific proprietary driver routine from CPU utilization, API timings, user-mode stacks or module ranges alone. Do not claim to inspect private `vmx_fb.dll` internals.
 * If evidence conflicts, coverage is insufficient, or measurements are not comparable, report **inconclusive** instead of forcing a bottleneck label.
 
@@ -237,7 +237,7 @@ T34 has two required automated validation layers. Neither requires a Windows XP 
 
 ### Logging, outputs and integration
 
-* Use a versioned, machine-readable result format (JSON or equivalent) plus a readable report. Include test IDs, status, failure details, raw samples, summaries, environment fingerprint, reference-profile ID, heuristic evidence/confidence, and comparability status.
+* Use a versioned, machine-readable result format (JSON or equivalent) plus a readable report. Include test IDs, status, failure details, raw samples, summaries, environment fingerprint, software-backend profile ID, heuristic evidence/confidence, and comparability status.
 * Logging must be bounded and low-overhead. Keep a progress log that survives a test crash/hang as far as the guest OS permits; cap file size and record truncation/overflow explicitly.
 * Reuse existing D3D8/D3D9 test definitions, result schemas and measurement concepts where practical, but keep this suite independent of the XP Guest Tools runtime telemetry and host VMVGA counters. Those sources are unavailable in the CI software-rendering environment; do not fabricate or infer them.
 * Keep the harness and its dependencies self-contained and reproducible in CI. Do not require a resident service, guest-memory inspection, XP image, or guest-side installation.
