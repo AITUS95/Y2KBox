@@ -200,19 +200,33 @@ Stress tests must have bounded resource use, configurable but finite duration/it
 * Do not infer a specific proprietary driver routine from CPU utilization, API timings, user-mode stacks or module ranges alone. Do not claim to inspect private `vmx_fb.dll` internals.
 * If evidence conflicts, coverage is insufficient, or measurements are not comparable, report **inconclusive** instead of forcing a bottleneck label.
 
-### Versioned references and GitHub CI
+### Reference strategy (no GitHub-hosted XP guest CI)
 
-Maintain two independent reference classes:
+Maintain separate correctness references and performance baselines, but do not make GitHub CI responsible for booting or validating the Windows XP guest. The graphics reference workflow is a controlled, explicitly run validation process outside ordinary hosted CI.
 
-1. **Correctness reference:** strict, hardware-independent expected API outcomes and analytic rendering results where possible, plus explicitly provenance-tagged known-good driver behavior. Correctness expectations are reviewed/versioned and do not move automatically when a new build produces different output.
-2. **Performance reference profiles:** distributions tied to a controlled, identified machine and software stack. Record host CPU/GPU, host OS and graphics driver, runner identity, QEMU revision/build/configuration, TCG or KVM mode, guest XP image/build, VMware guest-driver version, D3D runtime, test-suite revision, resolution and workload parameters.
+**Correctness reference sources:**
 
-* Every PR/commit CI run should execute available deterministic host-side/unit tests, build the Guest Tools test application, validate result schemas and test infrastructure, and run any supported guest-independent graphics/backend tests.
-* Run the XP guest suite in CI only on a controlled self-hosted/dedicated reference runner that can actually launch the required XP guest and graphics stack. Do not assume ordinary GitHub-hosted runners provide a GPU, nested virtualization, or a reproducible graphics environment.
-* Performance comparisons are valid only against a matching reference profile and controlled conditions. If hardware/software identity or required calibration differs, report **not comparable** or **inconclusive**; do not fail correctness because performance differs.
-* Use repeated runs and compare distributions with documented tolerances/noise handling. Separate correctness pass/fail from performance regression status.
-* Compare new builds against a previously approved, pinned baseline. CI must not silently replace the baseline with each commit's result. Baseline updates require explicit review and retained provenance/history.
-* Preserve raw structured results and concise human-readable summaries as CI artifacts. Include build SHA, runner/profile ID, suite revision and baseline ID in every artifact.
+1. **Independent analytic expectations (primary wherever possible):** compute expected results independently for deterministic operations and rendering cases. These are the strongest oracle for API behavior and pixel/readback results when the expected output can be derived reliably.
+2. **Known-good VMware reference (important for SVGA II/SVGA3D compatibility):** run the same Guest Tools test suite inside a pinned Windows XP guest under a documented VMware Workstation version and virtual hardware/3D configuration. Capture HRESULTs, capabilities, rendered outputs, resource behavior and lifecycle results. Record the VMware product/build, virtual hardware version, guest XP image, VMware Tools/graphics driver and D3D runtime. Treat VMware as a reference implementation, not an infallible oracle; disagreements must be reported and investigated against API contracts and analytic expectations.
+3. **Native physical GPU reference (optional and scoped):** where suitable Windows XP-compatible hardware and drivers are available, run selected tests natively to validate general Direct3D behavior. Record the exact GPU, driver and capabilities. Do not treat native-GPU output or capabilities as interchangeable with VMware SVGA II behavior.
+
+Every reference result must retain provenance: test-suite revision, executable hash/version, guest OS/runtime, driver/virtual hardware, test parameters, output format and capture method. Expected results must be reviewed and versioned; a new Y2KBox result must never silently redefine correctness.
+
+**Performance baseline strategy:**
+
+* Maintain approved Y2KBox performance baselines from a designated physical reference host (or a small explicitly versioned set of hosts). Pin and record host CPU/GPU, OS and graphics driver, QEMU commit/build/configuration, TCG/KVM mode, guest XP image, VMware guest-driver version, D3D runtime, resolution, workload and suite revision.
+* Run repeated benchmark samples with controlled warm-up, power/clock conditions where practical, and documented noise/tolerance rules. Preserve raw results and summary distributions.
+* Compare a new Y2KBox build only with a matching host/profile and workload. A mismatch is **not comparable**, not a pass or failure. Keep correctness outcomes independent of performance variation.
+* Baseline promotion is deliberate and reviewed. Never automatically replace the approved baseline with results from the build currently under test.
+* VMware Workstation performance measurements may be collected as a useful comparative reference on the same physical host, but do not treat VMware timings as Y2KBox pass/fail targets: the two implementations have different execution and synchronization paths.
+
+**Build and validation workflow:**
+
+* Build the Guest Tools test application and run its unit/schema/result-processing tests as part of the normal development workflow. These checks do not require a Windows XP guest.
+* The actual D3D8/D3D9 guest correctness, benchmark and stress suites are run manually by the owner or through a separately operated, controlled test machine/automation setup that can genuinely launch the pinned XP guest and graphics stack.
+* Do not add GitHub-hosted XP guest execution, GitHub CI graphics performance gates, or a requirement for ordinary GitHub runners to provide GPU acceleration/nested virtualization to this task.
+* Results may be attached to development commits or PRs for review, but must identify whether they came from VMware reference, native physical GPU, or Y2KBox; include build SHA, test-suite revision, environment fingerprint and reference-profile ID.
+* Report correctness pass/fail separately from performance regression/improvement/noise/inconclusive. Preserve raw structured results and concise human-readable summaries.
 
 ### Logging, outputs and integration
 
