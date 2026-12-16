@@ -190,7 +190,7 @@ Collect bounded raw samples and summaries, including where measurable:
 
 API-wrapper timings, test-process timings and software-renderer/host timings are separate measurements. Preserve their clock domains and units; do not subtract or directly compare values unless a valid correlation/calibration method exists. Inclusive nested API timings may overlap. Use a monotonic host clock for CI measurements; there is no guest RDTSC or TCG timing in this task. Explicitly label unavailable measurements rather than inventing estimates.
 
-Stress tests must have bounded resource use, configurable but finite duration/iteration limits, progress markers, crash/hang watchdogs where feasible, and safe cleanup/reset behavior. A crash or timeout must leave a useful last-test/progress record. Do not dump guest memory or resource contents.
+Stress tests must have bounded resource use, configurable but finite duration/iteration limits, progress markers, crash/hang watchdogs where feasible, and safe cleanup/reset behavior. A crash or timeout must leave a useful last-test/progress record. Do not dump process memory or resource contents.
 
 ### Heuristic analysis
 
@@ -238,7 +238,7 @@ T34 has two required automated validation layers. Neither requires a Windows XP 
 ### Logging, outputs and integration
 
 * Use a versioned, machine-readable result format (JSON or equivalent) plus a readable report. Include test IDs, status, failure details, raw samples, summaries, environment fingerprint, software-backend profile ID, heuristic evidence/confidence, and comparability status.
-* Logging must be bounded and low-overhead. Keep a progress log that survives a test crash/hang as far as the guest OS permits; cap file size and record truncation/overflow explicitly.
+* Logging must be bounded and low-overhead. Keep a host-side progress log that survives a test-process crash/hang where the CI environment permits; cap file size and record truncation/overflow explicitly.
 * Reuse existing D3D8/D3D9 test definitions, result schemas and measurement concepts where practical, but keep this suite independent of the XP Guest Tools runtime telemetry and host VMVGA counters. Those sources are unavailable in the CI software-rendering environment; do not fabricate or infer them.
 * Keep the harness and its dependencies self-contained and reproducible in CI. Do not require a resident service, guest-memory inspection, XP image, or guest-side installation.
 * Document the distinction between deterministic correctness, software-renderer performance and Y2KBox/VMVGA performance; this task measures only the first two.
