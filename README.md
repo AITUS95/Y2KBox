@@ -250,6 +250,8 @@ For now, Y2KBox is concentrating on making the **Windows XP experience** fast, c
 
 Further reading: [Stormrise's announced DX10-only requirement](https://www.shacknews.com/article/57505/stormrise-pc-to-require-directx), [the Direct3D 10-exclusive games list](https://www.pcgamingwiki.com/wiki/List_of_Direct3D_10_games).
 
-## Credits
+## Credits & Acknowledgements
 
-Development references and resources are documented in [HANDOFF.md — References and resources for development](https://github.com/AhayriSG/Y2KBox/blob/main/docs/HANDOFF.md#9-references-and-resources-for-development).
+These open-source projects, and the talented, passionate people who create and maintain them, have been a tremendous help to Y2KBox. Their code, documentation, research, testing tools, and willingness to share what they learn have helped us understand legacy hardware, improve compatibility, and make better engineering decisions. We are grateful to everyone who contributes to this wider emulation and preservation community.
+
+Some projects are direct components or dependencies; others are independent research, documentation, testing, or inspiration. We do not imply that every project listed is incorporated into Y2KBox. Development references and resources are documented in [HANDOFF.md — References and resources for development](https://github.com/AhayriSG/Y2KBox/blob/main/docs/HANDOFF.md#9-references-and-resources-for-development).

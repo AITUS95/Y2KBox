@@ -982,6 +982,13 @@ Real-GPU emulation route (alternative/third 3D idea)
   support is currently basic and largely untested. It is a research/test utility, not an emulator
   or a drop-in component for Y2KBox.
 
+
+NVIDIA GPU documentation, reverse engineering and hardware validation
+* **nxdk_pgraph_tests:** https://github.com/abaire/nxdk_pgraph_tests - original Xbox NV2A rendering tests, with companion [golden results captured from real Xbox hardware](https://github.com/abaire/nxdk_pgraph_tests_golden_results). Useful as a model for low-level GPU test design and hardware-derived reference results, particularly for T34's shared test-suite approach. The test cases and expected behavior are NV2A-specific; they are not directly reusable as VMware SVGA3D tests.
+* **envytools:** https://github.com/envytools/envytools - NVIDIA GPU reverse-engineering tools and documentation. Useful for researching NVIDIA GPU architectures, registers, command submission, PGRAPH, memory structures, and related low-level behavior. Treat it as hardware research material, not a Y2KBox dependency.
+* **Nouveau:** https://nouveau.freedesktop.org/ - open-source NVIDIA graphics driver project. Its [development documentation](https://nouveau.freedesktop.org/Development.html) and driver implementation provide practical references for how software interacts with NVIDIA hardware. Useful for studying device initialization, command submission, memory management, and graphics-stack behavior; it is not a reusable Y2KBox guest driver or a change to our VMware SVGA3D target.
+
+
 VBoxVGA / VirtualBox (alternative 3D path)
 * 86Box PR #6183 "Add Initial Support for VBoxVGA Emulation":
   https://github.com/86Box/86Box/pull/6183 (VBE side of the device; see sec. 7).
