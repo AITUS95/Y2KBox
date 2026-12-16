@@ -6,11 +6,11 @@ runtime is TCG-only. VMVGA is the sole display/3D path.
 
 ## Source of truth
 
-- `HANDOFF.md`: owner-approved architecture, constraints, and durable decisions.
-- `TASKS.md`: task queue, claims, status, and exact resume points. Its colored heading markers are human-only cues; the plain-text `Status:` field immediately below each task heading is authoritative.
-- `WORKLOAD_ACTIVE_SESSION.md`: concise recent-session context.
-- `WORKLOG_INDEX.md`: navigation to relevant historical evidence.
-- `WORKLOG.md`: append-only chronological record; never load it all by default.
+- `docs/HANDOFF.md`: owner-approved architecture, constraints, and durable decisions.
+- `docs/TASKS.md`: task queue, claims, status, and exact resume points. Its colored heading markers are human-only cues; the plain-text `Status:` field immediately below each task heading is authoritative.
+- `docs/WORKLOAD_ACTIVE_SESSION.md`: concise recent-session context.
+- `docs/WORKLOG_INDEX.md`: navigation to relevant historical evidence.
+- `docs/WORKLOG.md`: append-only chronological record; never load it all by default.
 - Current source and tests: verify implementation claims against these, not just
   old notes. Claude Code's configured status hook reports pushed CI/Codacy results
   on a later prompt. Other agents must not assume that hook is available; the owner
@@ -23,8 +23,8 @@ code and the latest owner decision, then correct the stale document.
 
 The owner may switch between Claude, Gemini, Codex, or another coding agent
 sequentially as sessions expire or tasks change. This is a supported normal
-workflow: treat `AGENTS.md`, `HANDOFF.md`, `TASKS.md`,
-`WORKLOAD_ACTIVE_SESSION.md`, and `WORKLOG.md` as the shared durable state.
+workflow: treat `AGENTS.md`, `docs/HANDOFF.md`, `docs/TASKS.md`,
+`docs/WORKLOAD_ACTIVE_SESSION.md`, and `docs/WORKLOG.md` as the shared durable state.
 Do not assume another provider's private conversation or runtime memory is
 available. On takeover, resume from the recorded task status and exact
 `Resume here:` instruction; do not repeat completed work or full onboarding
@@ -40,13 +40,13 @@ to `main`. External contributors use the branch-and-pull-request workflow in
 For a genuinely new agent runtime/sandbox:
 
 1. Read this file.
-2. Read only `HANDOFF.md` sections 0-3 for onboarding, project constraints,
+2. Read only `docs/HANDOFF.md` sections 0-3 for onboarding, project constraints,
    current state, and code map. Read deeper sections only when the task needs them.
-3. Read the task-heading/status overview in `TASKS.md`, then only the complete
+3. Read the task-heading/status overview in `docs/TASKS.md`, then only the complete
    entry for the task being claimed or continued. Do not load the entire task
    archive by default.
-4. Read `WORKLOAD_ACTIVE_SESSION.md` and `WORKLOG_INDEX.md`.
-5. Use the index to open only relevant `WORKLOG.md` session sections. Search
+4. Read `docs/WORKLOAD_ACTIVE_SESSION.md` and `docs/WORKLOG_INDEX.md`.
+5. Use the index to open only relevant `docs/WORKLOG.md` session sections. Search
    specific terms/headings if the index does not cover the topic. Never read the
    full worklog by default.
 
@@ -67,7 +67,7 @@ sections; do not restart the full-history read.
   workflow described below. This is a maintainer privilege, not a project-wide
   restriction on branches or pull requests.
 - Claim or coordinate task ownership before starting. Maintainers and their
-  authorized agents follow the claim/update protocol in `TASKS.md`; external
+  authorized agents follow the claim/update protocol in `docs/TASKS.md`; external
   contributors should coordinate a task claim with a maintainer rather than
   editing the shared task queue directly.
 - For the maintainer direct-to-`main` workflow, before every write fetch the
@@ -75,7 +75,7 @@ sections; do not restart the full-history read.
   blob SHA still match what you inspected. If either moved, abort that write,
   refetch, and reapply to the new content.
 - Serialize maintainer writes to `main`; coordinate task overlap through
-  `TASKS.md`.
+  `docs/TASKS.md`.
 - Keep implementation and documentation history separate: commit code changes
   in an implementation commit, then put **all modified `.md` files for that
   task into one combined documentation commit**. Never split the Markdown
@@ -85,11 +85,11 @@ sections; do not restart the full-history read.
   broken or internally inconsistent changes. Never force-push.
 - Before pausing: push the latest safe recoverable state; set the task to
   `PAUSED` with a precise `Resume here:` note; append completed work, evidence,
-  and unresolved issues to `WORKLOG.md`; add the concise matching entry to
-  `WORKLOAD_ACTIVE_SESSION.md`. If no safe checkpoint exists, do not push it;
+  and unresolved issues to `docs/WORKLOG.md`; add the concise matching entry to
+  `docs/WORKLOAD_ACTIVE_SESSION.md`. If no safe checkpoint exists, do not push it;
   document how to recover it.
-- Update `HANDOFF.md` only for durable decisions, constraints, or important
-  current-state facts. Update `WORKLOG_INDEX.md` when a new historical topic
+- Update `docs/HANDOFF.md` only for durable decisions, constraints, or important
+  current-state facts. Update `docs/WORKLOG_INDEX.md` when a new historical topic
   deserves navigation. `README.md` is user-facing project documentation; do
   not assume it contains a task-status table.
 

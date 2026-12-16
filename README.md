@@ -48,11 +48,11 @@ You don't need to be an emulator developer to help improve Y2KBox. If you have a
 
 9. **Test proposed fixes.** If the agent proposes a fix in a pull request, test the new build in the same scene and capture the diagnostics again. Comparing the results helps determine whether the issue is fixed or whether further investigation is needed.
 
-[Full steps are explained here](DIAGNOSTICS.md).
+[Full steps are explained here](docs/DIAGNOSTICS.md).
 
 ### Contributors and coding agents
 
-Start with [AGENTS.md](AGENTS.md), the shared repository policy for Claude, Gemini, Codex, and other agents. For a fresh session, read only the onboarding sections of [HANDOFF.md](HANDOFF.md), the task overview and relevant entry in [TASKS.md](TASKS.md), [WORKLOAD_ACTIVE_SESSION.md](WORKLOAD_ACTIVE_SESSION.md), and [WORKLOG_INDEX.md](WORKLOG_INDEX.md). Consult only relevant sections of the append-only [WORKLOG.md](WORKLOG.md); never load the full archive by default. [CLAUDE.md](CLAUDE.md) and [GEMINI.md](GEMINI.md) are short tool-specific entrypoints.
+Start with [AGENTS.md](AGENTS.md), the shared repository policy for Claude, Gemini, Codex, and other agents. For a fresh session, read only the onboarding sections of [docs/HANDOFF.md](docs/HANDOFF.md), the task overview and relevant entry in [docs/TASKS.md](docs/TASKS.md), [docs/WORKLOAD_ACTIVE_SESSION.md](docs/WORKLOAD_ACTIVE_SESSION.md), and [docs/WORKLOG_INDEX.md](docs/WORKLOG_INDEX.md). Consult only relevant sections of the append-only [docs/WORKLOG.md](docs/WORKLOG.md); never load the full archive by default. [CLAUDE.md](CLAUDE.md) and [GEMINI.md](GEMINI.md) are short tool-specific entrypoints.
 
 At handoff, append the session to the worklog and add its concise summary to the rolling ten-session file. The Claude Code Stop hook enforces that summary; it does not apply to other agents.
 
@@ -252,4 +252,4 @@ Further reading: [Stormrise's announced DX10-only requirement](https://www.shack
 
 ## Credits
 
-Development references and resources are documented in [HANDOFF.md — References and resources for development](https://github.com/AhayriSG/Y2KBox/blob/main/HANDOFF.md#9-references-and-resources-for-development).
+Development references and resources are documented in [docs/HANDOFF.md — References and resources for development](https://github.com/AhayriSG/Y2KBox/blob/main/docs/docs/HANDOFF.md#9-references-and-resources-for-development).

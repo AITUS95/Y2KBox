@@ -17,13 +17,13 @@ Configured in `.claude/settings.json`:
   completed result has been reported.
 - `SessionStart` with matcher `compact`: runs the same status check after
   context compaction. Recover project context from
-  `WORKLOAD_ACTIVE_SESSION.md` and the relevant `HANDOFF.md`/`TASKS.md`
+  `docs/WORKLOAD_ACTIVE_SESSION.md` and the relevant `docs/HANDOFF.md`/`docs/TASKS.md`
   sections; do not restart full onboarding or reread the worklog.
 - `Stop`: runs `scripts/maintain_active_session.py`. The agent must append
-  the complete new session to `WORKLOG.md` and add its concise summary to
-  `WORKLOAD_ACTIVE_SESSION.md`. The hook removes entries older than the
+  the complete new session to `docs/WORKLOG.md` and add its concise summary to
+  `docs/WORKLOAD_ACTIVE_SESSION.md`. The hook removes entries older than the
   latest ten and blocks session exit if the active summary does not match the
-  latest ten worklog sessions. Never rewrite or prune `WORKLOG.md`.
+  latest ten worklog sessions. Never rewrite or prune `docs/WORKLOG.md`.
 
 After pushing, finish the turn. Do not manually wait for or poll CI/Codacy;
 the status hook reports the result on a later prompt.
@@ -41,5 +41,5 @@ the status hook reports the result on a later prompt.
   pruning work; inspect their effects and relevant checks before committing.
 - Use `git revert` for reverting commits rather than whole-file restores.
   Before pushing, verify file identity carefully; in particular, check
-  `head -1 TASKS.md WORKLOG.md` if performing shell-based edits to avoid
+  `head -1 docs/TASKS.md docs/WORKLOG.md` if performing shell-based edits to avoid
   accidentally swapping similarly named files.

@@ -9,8 +9,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR", Path(__file__).resolve().parent.parent))
-WORKLOG = ROOT / "WORKLOG.md"
-ACTIVE = ROOT / "WORKLOAD_ACTIVE_SESSION.md"
+WORKLOG = ROOT / "docs" / "WORKLOG.md"
+ACTIVE = ROOT / "docs" / "WORKLOAD_ACTIVE_SESSION.md"
 ACTIVE_HEADING = re.compile(r"^### Session\s+(\d+)\b")
 WORKLOG_HEADING = re.compile(r"^#{2,3}\s+Session\s+(\d+)\b", re.IGNORECASE)
 TOP_HEADING = re.compile(r"^## ")
