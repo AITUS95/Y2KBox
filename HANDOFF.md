@@ -1008,6 +1008,7 @@ CPU verification and CI references
 
 EAX and legacy 3D-audio compatibility
 * PCGamingWiki, "List of games that support EAX": https://www.pcgamingwiki.com/wiki/List_of_games_that_support_EAX - starting compatibility list for identifying Windows-era games that advertise Environmental Audio Extensions (EAX) support; verify each game's actual EAX version, requirements, and behavior before using it as a test case.
+* **86Box Sound Blaster Live! / EMU10K1 EAX discussion:** https://github.com/86Box/86Box/discussions/2795 - community/developer discussion relevant to Sound Blaster Live! (EMU10K1) emulation and EAX 1.0/2.0 behavior. Use it as a research reference for legacy 3D-audio compatibility; distinguish discussion and proposed implementation details from merged, tested support.
 * **86Box future reference:** 86Box may implement EAX-capable sound-card emulation in the near future. No such implementation is assumed to exist here. Defer T30 until concrete upstream code or a release is available, then inspect its card model, EAX coverage, guest drivers, and tests as a reference for Y2KBox research.
 * **Sound Blaster Live! / EMU10K1 (EAX 1.0 and 2.0):** 86Box discussion https://github.com/86Box/86Box/discussions/2795 - reference discussion for Sound Blaster Live! EMU10K1 emulation and its EAX 1.0/2.0 support. Treat it as research context; verify the actual implementation status, guest driver requirements, and tested EAX behavior in 86Box before drawing conclusions for Y2KBox.
 
