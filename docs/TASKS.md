@@ -152,6 +152,89 @@ Record both operation-start and operation-completion events where useful. An ope
 * Measure and document continuous logging overhead with the viewer both open and closed.
 * Linux and Windows builds/CI pass; owner-run Windows XP guest validation confirms the complete workflow.
 
+## T34 (P0) Guest-side D3D8/D3D9 correctness, benchmark, stress and heuristic suite — 🔴 TODO
+**Status:** TODO
+
+**Goal:** Build a repeatable graphics-validation laboratory for the VMware SVGA II/SVGA3D guest-driver path. Ship a dedicated XP-compatible test application as part of Y2KBox Guest Tools, with selectable Direct3D 8 and Direct3D 9 suites. It must establish trustworthy correctness results first, then provide reproducible performance measurements, sustained stress coverage, and evidence-based bottleneck assessments. Use targeted tests and versioned result artifacts rather than relying only on game-level observations.
+
+This task is separate from T33 (independent live diagnostics): T33 observes a frozen host emulator process; T34 exercises and measures the guest graphics stack. Reuse the existing D3D8/D3D9 Guest Tools telemetry and host VMVGA diagnostics where practical; do not create a competing unbounded logging system.
+
+### User-facing modes
+
+Provide a dedicated Guest Tools graphics test application with these modes:
+* **Correctness suite:** deterministic API, capability, resource, rendering and lifecycle checks with explicit pass/fail/skip results.
+* **Benchmark:** repeatable workloads with warm-up, measured iterations, raw samples and percentile summaries.
+* **Stress test:** sustained rendering, resource upload/locking, synchronization and device lifecycle workloads, with bounded duration and watchdog/progress reporting.
+* **Heuristic analysis:** correlate the correctness and performance measurements with available guest and host telemetry; produce ranked likely bottlenecks with supporting evidence and confidence, never an unsupported definitive diagnosis.
+
+Each mode must support D3D8, D3D9, or both. Tests must have stable identifiers and be individually selectable as well as runnable as suites. Record suite revision, test ID, API, workload parameters, resolution, iteration counts, timestamps, and outcome so results can be compared and reproduced.
+
+### Correctness before performance
+
+* Define deterministic expected behavior for device creation, reported capabilities, vertex/pixel processing, texture formats and sampling, texture stages, blending, fog, alpha/stencil/depth behavior, render-target creation/switching/clearing/readback, state changes, buffer/texture Lock and Unlock, resource release/recreation, Present, lost-device handling and Reset.
+* Include boundary and unusual-value cases, unsupported combinations, and HRESULT/error-path checks. Record returned HRESULTs, actual capabilities and relevant parameters; distinguish expected unsupported cases from failures.
+* Prefer CPU-computed analytic rendering expectations and explicit numeric tolerances. Where exact pixel output is appropriate, use deterministic framebuffer captures and documented comparison rules. Never silently accept a mismatch; explain every tolerance and skip condition.
+* Correctness expectations must not be inferred from the current Y2KBox build being tested. Keep expected results independently versioned and reviewed. Where behavior is based on a known-good VMware implementation/guest driver, record its exact provenance and distinguish that reference from mathematically specified expectations.
+* A correctness failure is a strict failure for that test. Environment-dependent or unsupported tests must be reported as skipped/inconclusive with a reason, not passed.
+
+### Benchmark and stress measurements
+
+Collect bounded raw samples and summaries, including where measurable:
+* Frame/iteration timing: warm-up and measured phases, mean, median, P90/P95/P99, maximum, variance and hitch/outlier counts.
+* D3D8/D3D9 API activity: per-method call counts and inclusive timings for draw, state, resource creation, Lock/Unlock, BeginScene/EndScene, Present and Reset.
+* Draw workload: primitive types, calls, primitives, vertices and indices.
+* Resource/upload workload: resource types, dimensions, formats, usage/pool, creation success/failure, lock patterns, upload counts and bytes where reliably observable.
+* Synchronization: Present duration, fence/FIFO wait evidence, reset/lifecycle stalls and relevant host VMVGA synchronization metrics.
+* Guest CPU: process/system utilization, busiest threads, kernel/user split and per-test CPU cost using XP-compatible methods.
+* Host/backend: correlate VMVGA FIFO processing/dispatch, fence and ring-buffer metrics, worker utilization and host CPU measurements when available.
+
+Guest API time and host backend time are separate measurements. Preserve their clock domains and units; do not subtract or directly compare values unless a valid correlation/calibration method exists. Inclusive nested API timings may overlap. Guest RDTSC under TCG is virtual guest time, not wall-clock time. Explicitly label unavailable measurements rather than inventing estimates.
+
+Stress tests must have bounded resource use, configurable but finite duration/iteration limits, progress markers, crash/hang watchdogs where feasible, and safe cleanup/reset behavior. A crash or timeout must leave a useful last-test/progress record. Do not dump guest memory or resource contents.
+
+### Heuristic analysis
+
+* Produce ranked classifications such as guest CPU/driver submission, guest kernel/driver overhead, resource-management/upload pressure, synchronization/Present/fence wait, host VMVGA backend saturation, or variable/intermittent stall.
+* Every finding must include the measured evidence, metric provenance, confidence, caveats and a recommendation for the next discriminating test.
+* Correlate guest and host measurements only when process identity, test identity, sequence/capture window and clock relationship support it. Label approximate correlations as approximate.
+* Do not infer a specific proprietary driver routine from CPU utilization, API timings, user-mode stacks or module ranges alone. Do not claim to inspect private `vmx_fb.dll` internals.
+* If evidence conflicts, coverage is insufficient, or measurements are not comparable, report **inconclusive** instead of forcing a bottleneck label.
+
+### Versioned references and GitHub CI
+
+Maintain two independent reference classes:
+
+1. **Correctness reference:** strict, hardware-independent expected API outcomes and analytic rendering results where possible, plus explicitly provenance-tagged known-good driver behavior. Correctness expectations are reviewed/versioned and do not move automatically when a new build produces different output.
+2. **Performance reference profiles:** distributions tied to a controlled, identified machine and software stack. Record host CPU/GPU, host OS and graphics driver, runner identity, QEMU revision/build/configuration, TCG or KVM mode, guest XP image/build, VMware guest-driver version, D3D runtime, test-suite revision, resolution and workload parameters.
+
+* Every PR/commit CI run should execute available deterministic host-side/unit tests, build the Guest Tools test application, validate result schemas and test infrastructure, and run any supported guest-independent graphics/backend tests.
+* Run the XP guest suite in CI only on a controlled self-hosted/dedicated reference runner that can actually launch the required XP guest and graphics stack. Do not assume ordinary GitHub-hosted runners provide a GPU, nested virtualization, or a reproducible graphics environment.
+* Performance comparisons are valid only against a matching reference profile and controlled conditions. If hardware/software identity or required calibration differs, report **not comparable** or **inconclusive**; do not fail correctness because performance differs.
+* Use repeated runs and compare distributions with documented tolerances/noise handling. Separate correctness pass/fail from performance regression status.
+* Compare new builds against a previously approved, pinned baseline. CI must not silently replace the baseline with each commit's result. Baseline updates require explicit review and retained provenance/history.
+* Preserve raw structured results and concise human-readable summaries as CI artifacts. Include build SHA, runner/profile ID, suite revision and baseline ID in every artifact.
+
+### Logging, outputs and integration
+
+* Use a versioned, machine-readable result format (JSON or equivalent) plus a readable report. Include test IDs, status, failure details, raw samples, summaries, environment fingerprint, reference-profile ID, heuristic evidence/confidence, and comparability status.
+* Logging must be bounded and low-overhead. Keep a progress log that survives a test crash/hang as far as the guest OS permits; cap file size and record truncation/overflow explicitly.
+* Reuse existing Guest Tools D3D8/D3D9 stage, frame pacing, CPU, device lifecycle, draw/resource telemetry and host VMVGA counters where practical. Avoid double-counting, duplicate instrumentation, or enabling expensive always-on tracing solely for this suite.
+* Keep the test executable and its dependencies XP-compatible and together in the Guest Tools distribution. The suite must not require a resident service or arbitrary guest-memory inspection.
+* Document the distinction between test correctness, guest performance, host backend performance, and hardware-specific comparability.
+
+### Implementation sequence and definition of done
+
+Implement in independently reviewable increments:
+1. Test harness, stable test IDs, bounded progress/results format, environment fingerprint and XP-compatible D3D8/D3D9 device setup.
+2. Deterministic correctness suite with analytic/readback checks, explicit expected HRESULTs/caps, and failure isolation.
+3. Repeatable benchmark workloads with warm-up, samples, percentiles and guest/host metric correlation.
+4. Bounded stress tests for resources, uploads, rendering, synchronization and device lifecycle.
+5. Evidence-based heuristic report and versioned correctness/performance reference-profile tooling.
+6. CI integration: per-commit deterministic validation plus dedicated reference-runner correctness/performance jobs where infrastructure exists.
+7. Polish and document the Guest Tools user workflow for selecting API, mode and individual tests.
+
+**DoD:** D3D8 and D3D9 correctness suites run in Windows XP and produce independently verifiable, deterministic results; benchmark and stress modes produce bounded structured logs and repeatable measurements; heuristic findings show evidence/confidence and correctly report inconclusive cases; reference profiles are versioned and environment-matched; CI distinguishes strict correctness failures from hardware-specific performance regressions and never auto-accepts a new baseline; Linux/Windows build and test CI passes; owner-run XP validation confirms the packaged Guest Tools workflow and representative results. Physical Pentium 4 testing, if performed, must be identified separately from virtualized CI hardware.
+
 ## T04 (P1) Inline PSHUFD / PSHUFLW / PSHUFHW / PUNPCK* / PACK* / SHUFPS — 🟢 DONE
 **Status:** DONE 2026-11-18 (implementation 746dae5; benchmark recorded df28ec6)
 Legacy XMM forms of PSHUFD/PSHUFLW/PSHUFHW, PUNPCK*, PACK* and SHUFPS now
