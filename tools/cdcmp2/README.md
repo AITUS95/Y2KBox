@@ -1,6 +1,6 @@
 # cdcmp2 — extended CD diagnostic probe
 
-`cdcmp2` is the extended Windows XP guest CD differential diagnostic utility that complements [`cdcmp`](../cdcmp/README.md).
+`cdcmp2` is the extended Windows XP guest CD differential diagnostic utility that complements [`cdcmp.c`](../cdcmp/cdcmp.c).
 
 - **Download:** [prebuilt `cdcmp2.exe` (32-bit Windows XP-compatible)](https://github.com/AhayriSG/Y2KBox/raw/2045ef08d8e25741dc8a70a2b0fff93715e96601/tools/cdcmp2/cdcmp2.exe)
 - **Source:** [`cdcmp2.c`](https://github.com/AhayriSG/Y2KBox/blob/2045ef08d8e25741dc8a70a2b0fff93715e96601/tools/cdcmp2/cdcmp2.c)

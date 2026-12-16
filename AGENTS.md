@@ -156,7 +156,7 @@ must independently follow that project's current rules.
 ## Security
 
 Before classifying a potential vulnerability, read
-[`docs/system/security.rst`](docs/system/security.rst) to determine whether it
+[QEMU's security-boundary documentation](https://www.qemu.org/docs/master/system/security.html) to determine whether it
 falls within QEMU's security boundary.
 
 Potential vulnerabilities must not be reported as normal public GitLab work

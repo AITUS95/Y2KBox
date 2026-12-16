@@ -616,7 +616,7 @@ implemented; T20 is specifically the remaining BIN/CUE image parsing work.
 
 Investigate CD copy-protection compatibility at Y2KBox's emulated CDVD/ATAPI layer, initially targeting **SafeDisc up to and including 2.8**. SafeDisc 2.9 and newer protections are explicitly outside this initial scope because their behavior is more complex; do not imply this task covers them.
 
-Users who prefer not to install Daemon Tools 3.47 inside Windows XP should be able to help improve Y2KBox's own optical-drive emulation by collecting reproducible evidence and passing it to a coding agent. The diagnostic workflow is documented in [docs/T20A_CD_COPY_PROTECTION_DIAGNOSTICS.md](docs/T20A_CD_COPY_PROTECTION_DIAGNOSTICS.md).
+Users who prefer not to install Daemon Tools 3.47 inside Windows XP should be able to help improve Y2KBox's own optical-drive emulation by collecting reproducible evidence and passing it to a coding agent. The diagnostic workflow is documented in [T20A_CD_COPY_PROTECTION_DIAGNOSTICS.md](T20A_CD_COPY_PROTECTION_DIAGNOSTICS.md).
 
 * Correlate the exact CUE/BIN layout and raw-sector structure with guest-visible SPTI/SCSI CDB results from Y2KBox and a known reference virtual drive (for example, Daemon Tools 3.47).
 * Use the supplied `cdcmp.c` source and 32-bit `cdcmp.exe` diagnostic tool to compare command status, sense data, transfer lengths, response bytes, and raw-read checksums. Keep the same image mounted on both drives and record which drive letter is which.
