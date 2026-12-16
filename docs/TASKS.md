@@ -152,110 +152,118 @@ Record both operation-start and operation-completion events where useful. An ope
 * Measure and document continuous logging overhead with the viewer both open and closed.
 * Linux and Windows builds/CI pass; owner-run Windows XP guest validation confirms the complete workflow.
 
-## T34 (P0) Automated D3D8/D3D9 correctness and software-rendering test suite — 🔴 TODO
+## T34 (P0) Shared D3D8/D3D9 reference and Y2KBox guest graphics test suite — 🔴 TODO
 **Status:** TODO
 
-**Goal:** Build a repeatable, automatically runnable D3D8/D3D9 validation suite around two practical layers: host-side deterministic tests and software-rendered Direct3D tests in ordinary GitHub CI. Establish independently derived correctness expectations first, then add repeatable software-backend benchmarks, bounded stress workloads and evidence-based analysis where the CI backend supports them. Use stable test IDs and versioned result artifacts rather than relying only on game-level observations.
+**Goal:** Build one shared D3D8/D3D9 graphics-validation system with two connected execution environments:
 
-This task does not attempt to boot Windows XP or validate the VMware SVGA II guest driver. It must not depend on VMware Workstation, a physical XP-compatible GPU, a manually operated reference machine, or a self-hosted XP runner. The test harness and reusable test definitions should be designed so the host-side layer and supported software-rendered layer can run unattended in ordinary CI. T33 remains separate: it observes a frozen host emulator process.
+1. **Automated reference pipeline:** ordinary GitHub CI runs host-side deterministic tests and the supported software-rendered D3D8/D3D9 subset. It publishes versioned reference results for each successful run.
+2. **Y2KBox Guest Tools:** the XP guest runs the same shared test definitions against the actual VMware SVGA II-compatible guest graphics driver and compares applicable results with the independently derived expectations and matching CI reference bundle. It also performs guest-specific correctness, capability, rendering, resource/lifecycle, benchmark, stress and heuristic testing using the real Y2KBox graphics path.
 
-### User-facing modes
+These are two halves of one project, not competing test suites. CI does not boot Windows XP and does not validate the VMware guest driver itself. Guest Tools does not treat the software renderer as an exact replacement for VMware SVGA II or the Y2KBox VMVGA implementation. The CI reference is a reproducible independent comparison point for the behavior both environments can meaningfully share; guest-only behavior and performance must be measured inside Y2KBox.
 
-Provide a dedicated graphics test harness with these modes. Keep reusable test definitions and result processing separable from the execution backend; do not make an XP Guest Tools executable a prerequisite for this task:
-* **Correctness suite:** deterministic API, capability, resource, rendering and lifecycle checks with explicit pass/fail/skip results.
-* **Benchmark:** repeatable workloads with warm-up, measured iterations, raw samples and percentile summaries.
-* **Stress test:** sustained rendering, resource upload/locking, synchronization and device lifecycle workloads, with bounded duration and watchdog/progress reporting.
-* **Heuristic analysis:** interpret only the measurements available from the host-side and software-rendered test runs; produce ranked likely causes of test cost or instability with supporting evidence and confidence, never an unsupported definitive diagnosis.
+No VMware Workstation, physical XP-compatible GPU, manually operated reference machine, self-hosted runner, or GitHub-hosted XP guest is required.
 
-Each mode must support D3D8, D3D9, or both. Tests must have stable identifiers and be individually selectable as well as runnable as suites. Record suite revision, test ID, API, workload parameters, resolution, iteration counts, timestamps, and outcome so results can be compared and reproduced.
+### Shared suite and execution architecture
 
-### Correctness before performance
+* Define a shared, versioned test catalogue with stable test IDs, API version (D3D8/D3D9), input parameters, expected-result type, applicability tags, output schema and documented tolerances.
+* Separate test definitions, analytic expected-result calculations, result validation and report generation from backend-specific execution adapters.
+* Provide a host/CI adapter for deterministic tests and supported software-rendered Direct3D execution, and an XP Guest Tools adapter for execution through the installed guest D3D8/D3D9 runtime and VMware SVGA II-compatible driver.
+* Reuse the same test IDs and workload definitions wherever the APIs and environments permit. A test may have different applicability or execution coverage in each environment; report this explicitly rather than silently changing its meaning.
+* Keep the Guest Tools executable and dependencies compatible with Windows XP. Do not require a resident service or guest-memory inspection.
+* The guest test application must be usable on demand by the owner and must support selecting D3D8, D3D9, or both, individual tests or suites, correctness, benchmark, stress and heuristic modes.
+* T33 remains separate: it observes a frozen host emulator process. T34 is the graphics test and analysis system.
 
-* Define deterministic expected behavior for device creation, reported capabilities, vertex/pixel processing, texture formats and sampling, texture stages, blending, fog, alpha/stencil/depth behavior, render-target creation/switching/clearing/readback, state changes, buffer/texture Lock and Unlock, resource release/recreation, Present, lost-device handling and Reset.
-* Include boundary and unusual-value cases, unsupported combinations, and HRESULT/error-path checks. Record returned HRESULTs, actual capabilities and relevant parameters; distinguish expected unsupported cases from failures.
-* Prefer CPU-computed analytic rendering expectations and explicit numeric tolerances. Where exact pixel output is appropriate, use deterministic framebuffer captures and documented comparison rules. Never silently accept a mismatch; explain every tolerance and skip condition.
-* Correctness expectations must not be inferred from the implementation being tested. Keep expected results independently versioned and reviewed. Prefer API-contract requirements and independently computed mathematical/pixel expectations; clearly label any behavior that cannot be specified independently.
-* A correctness failure is a strict failure for that test. Environment-dependent or unsupported tests must be reported as skipped/inconclusive with a reason, not passed.
+### Test modes and coverage
 
-### Benchmark and stress measurements
+**Correctness suite**
+* Cover device creation, API/capability and format queries, vertex/pixel processing, shader and fixed-function behavior, texture formats/sampling/stages, blending, fog, alpha/stencil/depth, render-target creation/switching/clearing/readback, state changes, buffer/texture Lock and Unlock, resource release/recreation, Present, lost-device handling and Reset.
+* Include boundary/unusual values, unsupported combinations, invalid parameters and HRESULT/error paths. Record returned HRESULTs, reported capabilities and relevant parameters.
+* Prefer independently calculated analytic results and API-contract expectations. Use deterministic rendering/readback comparisons where practical, with explicit pixel formats, channel ordering, precision, rounding and tolerances.
+* Keep capability checks distinct from correctness checks: a feature legitimately unsupported by a particular backend/driver is not automatically a failure. Unexpectedly missing required support, invalid results, incorrect HRESULTs or incorrect output must be reported as failures according to the test's declared expectations.
 
-Collect bounded raw samples and summaries, including where measurable:
-* Frame/iteration timing: warm-up and measured phases, mean, median, P90/P95/P99, maximum, variance and hitch/outlier counts.
-* D3D8/D3D9 API activity: per-method call counts and inclusive timings for draw, state, resource creation, Lock/Unlock, BeginScene/EndScene, Present and Reset.
-* Draw workload: primitive types, calls, primitives, vertices and indices.
-* Resource/upload workload: resource types, dimensions, formats, usage/pool, creation success/failure, lock patterns, upload counts and bytes where reliably observable.
-* Synchronization: Present duration, software-backend synchronization evidence, and reset/lifecycle stalls where observable.
-* Test-process CPU: process CPU utilization, thread activity and per-test CPU cost where the CI platform exposes reliable measurements.
-* Software backend: renderer workload, resource churn, software rasterizer activity and host CPU measurements where available. Do not report VMVGA FIFO, fence or ring-buffer metrics.
+**Benchmark**
+* Provide repeatable workloads with explicit warm-up and measured phases, configurable finite iterations and raw samples.
+* Report mean, median, P90/P95/P99, maximum, variance and hitch/outlier counts where sample size permits.
+* Measure per-method API counts and inclusive timings for draw, state, resource creation, Lock/Unlock, BeginScene/EndScene, Present and Reset where instrumentation is available.
+* Record draw composition (primitive types, calls, primitives, vertices and indices), resource types/dimensions/formats/usage/pool, creation success/failure, lock patterns and upload counts/bytes where reliably observable.
+* Record test-process CPU/thread activity and guest process/system CPU, busiest threads and kernel/user split in the XP environment using XP-compatible methods where available.
 
-API-wrapper timings, test-process timings and software-renderer/host timings are separate measurements. Preserve their clock domains and units; do not subtract or directly compare values unless a valid correlation/calibration method exists. Inclusive nested API timings may overlap. Use a monotonic host clock for CI measurements; there is no guest RDTSC or TCG timing in this task. Explicitly label unavailable measurements rather than inventing estimates.
+**Stress test**
+* Exercise sustained rendering, resource creation/destruction, upload/locking, state changes, synchronization, Present, device lifecycle, lost-device and Reset paths.
+* Use bounded resource consumption, configurable but finite duration/iteration limits, progress markers, watchdogs where feasible and safe cleanup.
+* A crash or timeout must leave a useful last-test/progress record. Do not dump guest/process memory or resource contents.
 
-Stress tests must have bounded resource use, configurable but finite duration/iteration limits, progress markers, crash/hang watchdogs where feasible, and safe cleanup/reset behavior. A crash or timeout must leave a useful last-test/progress record. Do not dump process memory or resource contents.
-
-### Heuristic analysis
-
-* Produce ranked classifications limited to measurable test-environment causes, such as CPU-side test overhead, software rasterizer cost, resource-management/upload pressure, software-backend synchronization, or variable/intermittent test stalls.
-* Every finding must include the measured evidence, metric provenance, confidence, caveats and a recommendation for the next discriminating test.
-* Correlate API, test-process and software-renderer measurements only when test identity, sequence and clock relationship support it. Label approximate correlations as approximate.
+**Heuristic analysis**
+* Produce ranked, evidence-based likely bottlenecks with confidence, metric provenance, caveats and a recommended next discriminating test.
+* In the XP/Y2KBox environment, classifications may include guest CPU/driver submission, guest kernel/driver overhead, resource/upload pressure, Present/fence/synchronization waits, host VMVGA backend saturation and intermittent stalls—but only when the collected measurements support them.
+* In CI, classify only what the host/software-rendering run actually measures, such as CPU-side workload cost, software rasterizer cost, resource churn or test instability. CI must not claim to measure XP kernel/driver cost or Y2KBox VMVGA behavior.
 * Do not infer a specific proprietary driver routine from CPU utilization, API timings, user-mode stacks or module ranges alone. Do not claim to inspect private `vmx_fb.dll` internals.
-* If evidence conflicts, coverage is insufficient, or measurements are not comparable, report **inconclusive** instead of forcing a bottleneck label.
+* If evidence conflicts, coverage is insufficient, or measurements are not comparable, report **inconclusive** rather than forcing a diagnosis.
 
-### Automated reference strategy (host tests + software rendering only)
+### Layer 1 — automated CI reference pipeline
 
-T34 has two required automated validation layers. Neither requires a Windows XP guest, VMware, or physical graphics hardware.
+Run on ordinary GitHub-hosted Linux and Windows runners without a GPU, XP image, nested virtualization or special runner.
 
-**Layer 1 — host-side deterministic tests (ordinary GitHub CI):**
+* **Host-side deterministic tests:** test independently implementable API structures/constants, validation helpers, format/capability calculations, state/resource bookkeeping, HRESULT classification, shader/fixed-function mathematics, clipping/transforms, blending, texture-coordinate/sampling calculations, analytic raster expectations and result serialization.
+* Derive expected values independently from the code under test. Use boundary/property tests and separate high-precision calculations or implementations where useful. Never generate the expected answer by calling the implementation being tested.
+* **Software-rendered D3D8/D3D9 tests:** investigate and use an unattended software Direct3D execution path. Initial candidate: WineD3D translating D3D8/D3D9 to OpenGL with Mesa llvmpipe on Linux. First prove the actual D3D versions, device types, formats, shader/fixed-function paths, readback and test cases supported by the selected CI image.
+* Execute shared test definitions through the software backend wherever supported. Compare rendering/readback against independent analytic expectations, not golden images generated by the backend under test.
+* Probe and record backend/runtime/renderer versions and environment fingerprint. Unsupported cases are **SKIP/unsupported** with a reason; infrastructure failures are distinct from test failures.
+* Do not claim this software path validates VMware SVGA II, the XP VMware display driver, Y2KBox's VMVGA implementation or Windows XP's native D3D runtime. It is an independent reference implementation for the subset it actually supports.
+* CI must run Layer 1 deterministic tests on Linux and Windows for relevant changes. Run the supported software-rendered matrix in ordinary Linux CI (and Windows only if a reliable maintained software backend is demonstrated there).
+* Benchmark/stress runs in CI primarily validate workload repeatability, correctness, bounded execution and result collection. Shared-runner performance numbers are informational/trend data, not strict regression gates or proxies for Y2KBox performance.
 
-* Test independently implementable logic without creating a graphics device: API constants/structures and validation helpers, format/capability calculations, state and resource bookkeeping, HRESULT classification, shader/fixed-function math, clipping/transforms, blending equations, texture-coordinate/sampling calculations, and result serialization.
-* Use independently derived expected values and boundary/property tests. Where useful, compare separate implementations or high-precision CPU calculations; do not generate expected values by calling the code under test.
-* For deterministic raster/math cases, compare exact values where mathematically appropriate and documented tolerances where floating-point behavior requires them.
-* Keep these tests runnable on ordinary Linux and Windows CI without a GPU, XP image, nested virtualization, or special runner.
+### CI reference results and Guest Tools consumption
 
-**Layer 2 — software-rendered D3D8/D3D9 tests (ordinary GitHub CI):**
+This is the connection between the two environments and is a required part of T34.
 
-* Investigate and use a software Direct3D execution path that can run unattended in CI. A candidate is WineD3D translating D3D8/D3D9 to OpenGL with Mesa's llvmpipe software rasterizer on Linux. The implementation must first prove the required API versions, device types, formats, readback and test cases actually work in the chosen CI image.
-* Run the same shared test definitions through this backend where supported. Include device creation, capability/format queries, resource operations, state changes, shader/fixed-function behavior, rendering and readback, plus selected lifecycle/error cases where the backend supports them.
-* Capture deterministic outputs and compare against the independent CPU-computed expectations, not against golden output generated by the backend under test. Document pixel formats, channel ordering, precision, rounding and tolerances.
-* Probe and record backend/runtime/renderer versions at startup. A missing feature or unsupported test must be reported as **SKIP/unsupported** with a reason; infrastructure failure must be distinguished from a test failure.
-* Do not claim that WineD3D/llvmpipe validates VMware SVGA II, the XP VMware display driver, Y2KBox's VMVGA implementation, or Windows XP's native D3D runtime. It is an independent software execution path and oracle cross-check only.
-* If a candidate software backend cannot reliably execute a test, keep that case in Layer 1 if it can be expressed independently, otherwise mark it out of automated coverage. Do not introduce a manual VMware/physical-GPU fallback requirement.
+* Every successful CI reference run publishes a versioned, machine-readable **reference bundle** as a workflow artifact. It includes the shared suite/catalogue revision, source/build commit, test IDs, analytic expected results and provenance, software-backend observations, capability/format observations, deterministic rendering/readback results, documented tolerances, skips/unsupported cases, backend/runtime/renderer versions and environment fingerprint.
+* Publish a concise human-readable report alongside the machine-readable bundle. Failed tests and infrastructure failures must remain visible; do not publish a failed run as a clean reference.
+* Make the matching reference bundle available to the corresponding Y2KBox Guest Tools build/package or otherwise provide a straightforward way for Guest Tools to obtain/import the bundle. The bundle and Guest Tools must identify compatible suite/schema versions. Do not require a person to manually copy individual expected values into Guest Tools.
+* Guest Tools loads the reference bundle and runs the matching shared test IDs in XP. It compares guest results against independent analytic expectations first, then against applicable CI software-backend observations as a cross-implementation comparison.
+* Comparison must be applicability-aware. Backend-specific caps, format support, precision, rasterization rules and legitimate driver differences must not be treated as automatic guest failures. Report **matches**, **mismatches**, **expected differences**, **unsupported/not comparable** and **inconclusive** distinctly, with evidence and tolerance rationale.
+* CI output is generated on every relevant run, but a run must never silently overwrite or redefine the independently reviewed analytic expected results. Keep each run's raw reference bundle immutable and identified by commit/run ID. If a canonical/promoted reference set is maintained, promotion is explicit and reviewable; a regression must not become the new expected answer merely because CI produced it.
+* Guest reports record the exact reference bundle ID, suite revision, Guest Tools build, Y2KBox build/commit, guest D3D runtime, driver identity/capabilities, test parameters and result provenance. If no compatible reference bundle is available, Guest Tools may still run analytic correctness tests, but must clearly report that CI cross-comparison was unavailable.
+* The CI software renderer is not a performance target for Y2KBox. Never compare software-renderer timings directly with XP guest timings or use them as a VMVGA performance baseline.
 
-**Performance and stress reference policy:**
+### Layer 2 — Y2KBox XP guest execution and measurements
 
-* Benchmark and stress workloads may run against the software backend to validate workload repeatability, resource cleanup, bounded execution and result collection. Record warm-up, raw samples, percentiles, backend identity and environment fingerprint.
-* Shared GitHub-hosted runner timings are informational/trend data only. Do not use noisy shared-runner performance numbers as strict regression gates or as proxies for Y2KBox/VMVGA performance.
-* Performance comparisons are valid only between matching backend/runtime/renderer and compatible runner profiles. If the profile differs, report **not comparable**.
-* Do not create or require VMware timing baselines, physical-GPU baselines, XP guest baselines, manual reference captures, or a self-hosted graphics runner for T34.
-* Heuristic analysis may classify only evidence actually collected by these host/software tests (for example CPU-side workload cost, software rasterizer throughput, resource churn or test instability). It must not make claims about VMVGA FIFO/fences, VMware driver behavior, XP kernel/driver cost, or Y2KBox host-backend bottlenecks because this test environment does not measure those paths.
+This layer exercises the actual guest-facing graphics interface and the real Y2KBox execution path.
 
-**CI workflow:**
+* Run D3D8/D3D9 tests inside XP through the VMware SVGA II-compatible guest driver, using the same shared test IDs/workload definitions wherever applicable.
+* Capture actual guest-reported caps/formats, HRESULTs, device creation parameters, shader/fixed-function behavior, resource operations, rendering/readback output and lifecycle results.
+* Compare results with the independent analytic expectations and the matching CI reference bundle under the applicability/tolerance rules above. The CI reference is a comparison point, not a substitute for guest execution and not an infallible oracle.
+* Collect guest API activity and inclusive timings, draw composition, resource creation/upload/lock behavior, Present/frame pacing, reset/lifecycle behavior, process/system CPU, busiest threads and kernel/user split using the existing Guest Tools instrumentation where practical.
+* Correlate guest measurements with host Y2KBox VMVGA FIFO/dispatch, ring-buffer, fence/synchronization, worker and host CPU metrics when the test identity, process identity, sequence/capture window and clock relationship support it. Preserve clock domains and units; label approximate correlations as approximate.
+* Guest RDTSC under TCG is virtual guest time, not wall-clock time. Guest API timings may be inclusive/nested and overlap. Do not subtract or directly compare guest and host timings without a valid correlation/calibration method.
+* Run bounded stress workloads against the actual guest driver and VMVGA path. Record last completed test/progress, failures, timeouts and resource cleanup outcomes.
+* Generate a guest report containing raw structured results, summaries, CI reference comparison, guest-specific measurements, heuristic findings, confidence/caveats and the next recommended discriminating test. Keep logs bounded and report truncation/overflow.
 
-* Run Layer 1 on ordinary Linux and Windows CI for every relevant change.
-* Run the supported Layer 2 software-rendered matrix in ordinary Linux CI (and Windows too only if a reliable, maintained software backend is demonstrated there). Pin or record all relevant package/runtime versions.
-* CI must publish machine-readable results and concise summaries, including skips, unsupported features, environment fingerprint and backend identity.
-* No GitHub-hosted XP guest execution, VMware/physical GPU reference workflow, owner-run manual graphics validation, dedicated reference machine, nested virtualization, or guest floppy-image boot workflow is part of T34.
+### Result format, provenance and interpretation
 
-### Logging, outputs and integration
-
-* Use a versioned, machine-readable result format (JSON or equivalent) plus a readable report. Include test IDs, status, failure details, raw samples, summaries, environment fingerprint, software-backend profile ID, heuristic evidence/confidence, and comparability status.
-* Logging must be bounded and low-overhead. Keep a host-side progress log that survives a test-process crash/hang where the CI environment permits; cap file size and record truncation/overflow explicitly.
-* Reuse existing D3D8/D3D9 test definitions, result schemas and measurement concepts where practical, but keep this suite independent of the XP Guest Tools runtime telemetry and host VMVGA counters. Those sources are unavailable in the CI software-rendering environment; do not fabricate or infer them.
-* Keep the harness and its dependencies self-contained and reproducible in CI. Do not require a resident service, guest-memory inspection, XP image, or guest-side installation.
-* Document the distinction between deterministic correctness, software-renderer performance and Y2KBox/VMVGA performance; this task measures only the first two.
+* Use a versioned machine-readable format (JSON or equivalent) shared by CI and Guest Tools, plus readable reports.
+* Every result includes suite/schema version, stable test ID, API, execution backend, status, parameters, expected/actual values where relevant, HRESULT, raw samples, summaries, timestamp, environment fingerprint and provenance.
+* Distinguish **PASS**, **FAIL**, **SKIP/unsupported**, **EXPECTED DIFFERENCE**, **NOT COMPARABLE**, **INCONCLUSIVE**, **TIMEOUT/CRASH** and **INFRASTRUCTURE FAILURE**. Never turn missing coverage into a pass.
+* Keep correctness outcomes separate from performance results. Performance comparisons require matching execution backend and compatible environment profiles. CI software-renderer performance is not a Y2KBox guest performance baseline.
+* Keep raw samples and reference bundles immutable and traceable to CI run/commit and Guest Tools/Y2KBox build. Bound output size and explicitly report truncation/overflow.
+* Reuse the existing Guest Tools D3D8/D3D9 telemetry and host VMVGA diagnostics for the XP layer; do not duplicate those pipelines. The CI adapter must not fabricate guest/VMVGA measurements that it cannot collect.
+* No guest-memory scanning/dumping, proprietary driver introspection, VMware Workstation execution, physical-GPU reference runs, manual reference-machine workflow, self-hosted runner or GitHub-hosted XP guest is required.
 
 ### Implementation sequence and definition of done
 
 Implement in independently reviewable increments:
 
-1. Test harness, stable test IDs, bounded progress/results format, environment fingerprint and reusable D3D8/D3D9 test definitions.
-2. Host-side deterministic correctness tests with independent mathematical/API expectations, boundary cases and result validation.
-3. Prove the software-rendered CI path (initial candidate: WineD3D + Mesa llvmpipe); document exact supported D3D8/D3D9 APIs, formats, device types and limitations before expanding coverage.
-4. Run shared correctness workloads through the supported software backend, including deterministic rendering/readback comparisons against CPU-computed expectations.
-5. Add bounded benchmark and stress workloads, repeatable samples, resource/lifecycle checks and software-backend-only heuristic summaries.
-6. Integrate Layer 1 and the supported Layer 2 matrix into ordinary GitHub CI; publish structured results and clear pass/fail/skip/infrastructure-failure classifications.
-7. Document how to add tests, extend the supported backend matrix and interpret results without overclaiming coverage.
+1. Define shared test catalogue, stable IDs, analytic expected-result library, schema/versioning, backend applicability and common result/report format.
+2. Implement host-side deterministic tests and validation on ordinary Linux and Windows CI.
+3. Prove and document the software-rendered D3D8/D3D9 CI path (initial candidate WineD3D + Mesa llvmpipe); establish its actual supported matrix and explicit skips.
+4. Publish immutable, versioned CI reference bundles on successful runs, with provenance and a readable report; define compatibility/version matching for Guest Tools.
+5. Implement the XP Guest Tools execution adapter using the same shared test definitions and common result schema; load the matching CI reference bundle and perform applicability-aware comparisons.
+6. Add guest-side correctness coverage, then benchmark, stress and heuristic analysis using existing Guest Tools telemetry and host VMVGA diagnostics where available.
+7. Validate that a single CI reference bundle can be consumed by the matching Guest Tools build and that one XP run produces a complete guest report with test-by-test analytic/CI comparisons and guest-specific measurements.
+8. Document how to add tests, update schemas, extend backend coverage, interpret expected backend differences and promote reviewed analytic reference data.
 
-**DoD:** host-side deterministic tests run unattended in ordinary Linux and Windows CI; a documented software-rendered D3D8/D3D9 subset runs unattended in ordinary CI using a verified software backend; expected results are independently derived; rendering/readback checks use documented tolerances; unsupported cases are explicit skips; benchmark/stress outputs are bounded and reproducible; software-backend performance is not misrepresented as Y2KBox performance; CI publishes machine-readable results and clear failure classifications. No Windows XP guest, VMware Workstation, physical GPU, manual reference run, self-hosted runner, or floppy-image boot is required or part of acceptance.
+**DoD:** ordinary Linux/Windows CI runs the host deterministic suite; a verified software-rendered D3D8/D3D9 subset runs unattended in CI; successful CI runs publish immutable, versioned reference bundles; the matching Guest Tools build can consume its bundle without manual transcription; XP Guest Tools executes shared tests through the actual VMware SVGA II-compatible guest driver and reports analytic and applicable CI comparisons; guest benchmark/stress/heuristic modes collect real guest/host measurements where available; unsupported and backend-specific differences are classified honestly; correctness and performance are kept separate; all outputs are bounded, reproducible and traceable. No XP guest boot in GitHub CI, VMware Workstation, physical GPU, manual reference machine or self-hosted runner is required.
 
 ## T04 (P1) Inline PSHUFD / PSHUFLW / PSHUFHW / PUNPCK* / PACK* / SHUFPS — 🟢 DONE
 **Status:** DONE 2026-11-18 (implementation 746dae5; benchmark recorded df28ec6)
