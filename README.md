@@ -252,4 +252,4 @@ Further reading: [Stormrise's announced DX10-only requirement](https://www.shack
 
 ## Credits
 
-Development references and resources are documented in [docs/HANDOFF.md — References and resources for development](https://github.com/AhayriSG/Y2KBox/blob/main/docs/docs/HANDOFF.md#9-references-and-resources-for-development).
+Development references and resources are documented in [HANDOFF.md — References and resources for development](https://github.com/AhayriSG/Y2KBox/blob/main/docs/HANDOFF.md#9-references-and-resources-for-development).
